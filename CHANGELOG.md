@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The [Vela Engine development build](engine/README.md#live-tab) now uses an optional Cargo configuration to reduce time spent encoding PNG frames during scrolling. Rebuild `vela-tab` with the updated command. Regular Qt WebEngine tabs are unchanged.
+
 - Added an optional [scroll guard](README.md#fast-scrolling) for blank tiles during fast vertical scrolling in regular tabs. Large wheel jumps cover less distance. Added a long-page visual stress test for both renderers.
 
 - Scroll trusted local pages with the mouse wheel in the experimental Vela Engine tab. Click a text field to type, edit and submit a form with Enter.
