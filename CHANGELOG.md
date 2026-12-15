@@ -1,25 +1,33 @@
 # Changelog
 
+[Build Vela](README.md#build-the-beta) · [Browser roadmap](ROADMAP.md) · [Engine roadmap](engine/ROADMAP.md) · [Open proposals](https://github.com/forgoneops/vela/pulls)
+
 ## Unreleased
 
-- Grouped the three-dot menu by task. Narrow windows and Omarchy-A now open categories in a single panel with a back control.
-- Switch between [four interface themes](README.md#themes) from the menu. Regular windows remember the selection. Private changes are temporary.
+Changes on `main` since the source beta. Rebuild to use them. Open pull requests are not included.
 
-- The [Vela Engine development build](engine/README.md#live-tab) now uses an optional Cargo configuration to reduce time spent encoding PNG frames during scrolling. Rebuild `vela-tab` with the updated command. Regular Qt WebEngine tabs are unchanged.
+### Desktop
 
-- Added an optional [scroll guard](README.md#fast-scrolling) for blank tiles during fast vertical scrolling in regular tabs. Large wheel jumps cover less distance. Added a long-page visual stress test for both renderers.
+- **Menu and themes.** Browse actions by task, navigate categories in one panel on narrow screens and switch between [four themes](README.md#themes). Regular windows remember the selection. Private changes are temporary. [#11](https://github.com/forgoneops/vela/pull/11)
+- **Fast scrolling.** [Scroll Guard](README.md#fast-scrolling) can reduce blank tiles in regular tabs by limiting large vertical jumps. It is off by default and reduces the distance covered per gesture. [#8](https://github.com/forgoneops/vela/pull/8)
+- **New tab.** The Miami skyline now has a full-color lighthouse, sunset and reflections on the water. [#3](https://github.com/forgoneops/vela/pull/3)
+- **Command line.** `vela --help` and `vela -h` work without a display or profile. [#1](https://github.com/forgoneops/vela/pull/1)
 
-- Scroll trusted local pages with the mouse wheel in the experimental Vela Engine tab. Click a text field to type, edit and submit a form with Enter.
+### Vela Engine · experimental
 
-- If the experimental renderer stops, choose **Restart Vela Engine** to reload the local URL in the same tab. The browser does not retry automatically or switch to Qt. Unsaved page state is lost.
+- **Frame encoding.** Rebuild the helper with the [optional Cargo settings](engine/README.md#live-tab) to reduce PNG encoding time during development. Regular Qt tabs are unchanged. [#9](https://github.com/forgoneops/vela/pull/9)
+- **Input.** Scroll, edit a text field and submit it with Enter in a local test page. [#7](https://github.com/forgoneops/vela/pull/7)
+- **Recovery.** Restart a failed renderer in the same tab by choice. This reloads the URL without restoring form values, script state or history. [#6](https://github.com/forgoneops/vela/pull/6)
+- **Live tab.** Open trusted local pages in the [opt-in engine tab](engine/README.md#live-tab), follow links, go back or forward and reload. Ordinary tabs still use Qt WebEngine. [#4](https://github.com/forgoneops/vela/pull/4)
 
-- Added an experimental [Omarchy-A touch layout](README.md#omarchy-a-touch-layout) with bottom navigation and a full-width address field on narrow screens. Fixed Back remaining disabled after navigation. ([#5](https://github.com/forgoneops/vela/pull/5))
-- Added an opt-in [Vela Engine tab](engine/README.md#live-tab) for trusted local test pages on Linux. It supports clicks, back, forward and reload. Regular tabs still use Qt WebEngine. ([#4](https://github.com/forgoneops/vela/pull/4))
+### Omarchy-A · Linux preview
 
-- Updated the new tab page with a full-color lighthouse, a sunset skyline and blue reflections on the water. ([#3](https://github.com/forgoneops/vela/pull/3))
-- Added `vela --help` and `vela -h`. Both work without a display or a user profile. ([#1](https://github.com/forgoneops/vela/pull/1))
+- **Touch layout.** Enable [bottom navigation](README.md#omarchy-a-touch-layout) and a full-width address field on narrow screens. Back now becomes available after navigation. This is not an Android release. [#5](https://github.com/forgoneops/vela/pull/5)
+
+### Project and testing
+
+- Added a [project guide](AGENTS.md), browser priorities and engine acceptance gates. The [long-page test](docs/TESTING.md#long-page-scrolling) reports gaps between visible updates separately from screenshot timing and the final stationary period on both rendering paths. [#14](https://github.com/forgoneops/vela/pull/14)
 - Added separate [browser](ROADMAP.md) and [engine](engine/ROADMAP.md) roadmaps and English contributor documentation. ([#2](https://github.com/forgoneops/vela/pull/2))
-- The [scroll test](docs/TESTING.md#long-page-scrolling) now reports gaps between visible updates separately from screenshot timing and the final stationary period.
 
 ## 0.1.0-beta.1
 
