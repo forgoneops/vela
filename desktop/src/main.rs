@@ -14,6 +14,7 @@ extern "C" {
     fn register_font(data: *const u8, size: usize);
     fn ui(private: bool, smoke: bool) -> i32;
     fn action(code: i32, id: i32, text: *const c_char);
+    fn vela_engine_canvas_pointer_test() -> i32;
 }
 fn send(c: i32, i: i32, s: &str) {
     if let Ok(t) = CString::new(s) {
@@ -251,6 +252,10 @@ unsafe extern "C" fn coast_bytes(length: *mut usize) -> *const u8 {
     ART.as_ptr()
 }
 fn main() {
+    // Widget-level tap/drag check. Does not open a profile or the engine.
+    if std::env::var("VELA_ENGINE_CANVAS_TEST").ok().as_deref() == Some("1") {
+        std::process::exit(unsafe { vela_engine_canvas_pointer_test() });
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--help" | "-h") => {

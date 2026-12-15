@@ -1,4 +1,5 @@
 #pragma once
+#include <QApplication>
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonDocument>
@@ -77,6 +78,12 @@ static int nextTabId() {
 class EngineCanvas final : public QWidget {
   QPixmap frame_;
   QSize logicalViewport_{kInitialViewportWidth, kInitialViewportHeight};
+  bool pointerDown_ = false;
+  bool pointerDragging_ = false;
+  QPointF pointerPressPos_;
+  QPointF pointerLastPos_;
+  int pointerPressX_ = 0;
+  int pointerPressY_ = 0;
 
   QSize referenceSize() const {
     if (!frame_.isNull() && frame_.width() > 0 && frame_.height() > 0)
@@ -215,8 +222,61 @@ protected:
     int py = 0;
     if (!mapToViewport(e->position(), px, py))
       return;
-    if (onClick)
-      onClick(px, py);
+    // Wait for release so a scroll that starts on a link does not activate it.
+    pointerDown_ = true;
+    pointerDragging_ = false;
+    pointerPressPos_ = e->position();
+    pointerLastPos_ = e->position();
+    pointerPressX_ = px;
+    pointerPressY_ = py;
+    e->accept();
+  }
+
+  void mouseMoveEvent(QMouseEvent *e) override {
+    if (!pointerDown_ || !(e->buttons() & Qt::LeftButton)) {
+      QWidget::mouseMoveEvent(e);
+      return;
+    }
+    const QPointF pos = e->position();
+    const QPointF moved = pos - pointerLastPos_;
+    pointerLastPos_ = pos;
+    if (!pointerDragging_) {
+      const QPoint travelled = pos.toPoint() - pointerPressPos_.toPoint();
+      if (travelled.manhattanLength() <= QApplication::startDragDistance()) {
+        e->accept();
+        return;
+      }
+      pointerDragging_ = true;
+    }
+    int px = 0;
+    int py = 0;
+    if (!mapToViewport(pos, px, py)) {
+      e->accept();
+      return;
+    }
+    // DOM wheel +y scrolls down. The page follows the pointer, so the delta
+    // is the opposite of the movement since the last sample.
+    const int dx =
+        qBound(-kMaxWheelDelta, int(std::lround(-moved.x())), kMaxWheelDelta);
+    const int dy =
+        qBound(-kMaxWheelDelta, int(std::lround(-moved.y())), kMaxWheelDelta);
+    if ((dx != 0 || dy != 0) && onWheel)
+      onWheel(px, py, dx, dy);
+    e->accept();
+  }
+
+  void mouseReleaseEvent(QMouseEvent *e) override {
+    if (e->button() != Qt::LeftButton || !pointerDown_) {
+      QWidget::mouseReleaseEvent(e);
+      return;
+    }
+    const bool drag = pointerDragging_;
+    const int x = pointerPressX_;
+    const int y = pointerPressY_;
+    pointerDown_ = false;
+    pointerDragging_ = false;
+    if (!drag && onClick)
+      onClick(x, y);
     e->accept();
   }
 
@@ -848,3 +908,5 @@ static EngineTab *asEngineTab(QWidget *w) {
 static bool isEngineTab(QWidget *w) { return asEngineTab(w) != nullptr; }
 
 } // namespace engineTab
+
+#include "tests/engine_canvas.hpp"
