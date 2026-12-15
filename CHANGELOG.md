@@ -14,6 +14,7 @@
 - Updated the new tab page with a full-color lighthouse, a sunset skyline and blue reflections on the water. ([#3](https://github.com/forgoneops/vela/pull/3))
 - Added `vela --help` and `vela -h`. Both work without a display or a user profile. ([#1](https://github.com/forgoneops/vela/pull/1))
 - Added separate [browser](ROADMAP.md) and [engine](engine/ROADMAP.md) roadmaps and English contributor documentation. ([#2](https://github.com/forgoneops/vela/pull/2))
+- The [scroll test](docs/TESTING.md#long-page-scrolling) now reports gaps between visible updates separately from screenshot timing and the final stationary period.
 
 ## 0.1.0-beta.1
 

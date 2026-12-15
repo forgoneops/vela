@@ -4,7 +4,9 @@ require_isolated_display()
 
 import argparse
 import io
+import math
 import os
+import statistics
 import subprocess
 import threading
 import time
@@ -75,6 +77,41 @@ def scroll(pointer):
         time.sleep(.018)
 
 
+def report_intervals(label, intervals):
+    if not intervals:
+        print(f'{label}: no intervals')
+        return
+    ms = sorted(delta * 1000 for delta in intervals)
+    p95 = ms[math.ceil(.95 * len(ms)) - 1]
+    print(f'{label} (n={len(ms)}): median {statistics.median(ms):.1f} ms, '
+          f'p95 {p95:.1f} ms, worst {ms[-1]:.1f} ms')
+
+
+def report_timing(samples):
+    cadence = []
+    changes = []
+    previous_time = previous_phase = last_change = tail_start = None
+    for captured, offset in samples:
+        if previous_time is not None:
+            cadence.append(captured - previous_time)
+        previous_time = captured
+        if offset is None:
+            # An invalid capture breaks the sequence of observed changes.
+            last_change = tail_start = None
+        elif previous_phase is None:
+            tail_start = captured
+        elif offset != previous_phase:
+            if last_change is not None:
+                changes.append(captured - last_change)
+            last_change = tail_start = captured
+        previous_phase = offset
+
+    report_intervals('Visible band phase changes', changes)
+    report_intervals('Sample cadence', cadence)
+    tail = 'unknown' if tail_start is None else f'{(previous_time - tail_start) * 1000:.1f} ms'
+    print(f'Observed stationary tail: {tail}')
+
+
 def measure(pointer):
     deadline = time.monotonic() + 20
     while phase(shot()) is None:
@@ -83,13 +120,15 @@ def measure(pointer):
         time.sleep(.15)
     time.sleep(.6)
     positions = set()
-    frames = invalid = 0
+    samples = []
+    invalid = 0
     with ThreadPoolExecutor(1) as pool:
         movement = pool.submit(scroll, pointer)
         while not movement.done():
             image = shot()
+            captured = time.monotonic()
             offset = phase(image)
-            frames += 1
+            samples.append((captured, offset))
             if offset is None:
                 if not invalid and args.evidence:
                     image.save(args.evidence)
@@ -98,7 +137,8 @@ def measure(pointer):
                 positions.add(offset)
         movement.result()
     time.sleep(1)
-    print(f'{invalid}/{frames} invalid samples; {len(positions)} distinct band positions')
+    print(f'{invalid}/{len(samples)} invalid samples; {len(positions)} distinct band positions')
+    report_timing(samples)
     assert len(positions) >= 5, 'Insufficient visible motion'
     assert phase(shot()) is not None, 'Corruption after settling'
     assert not invalid, 'Missing or inconsistent bands during scroll'
