@@ -3,7 +3,7 @@
 <p align="center">A native Linux browser built with Rust and Qt WebEngine</p>
 <p align="center"><a href="https://github.com/forgoneops/vela/actions/workflows/desktop.yml"><img src="https://github.com/forgoneops/vela/actions/workflows/desktop.yml/badge.svg?branch=main" alt="Desktop build status"></a></p>
 
-[Build the beta](#build-the-beta) · [Changelog](CHANGELOG.md#unreleased) · [Roadmap](ROADMAP.md) · [Vela Engine](engine/README.md) · [Testing](docs/TESTING.md) · [Contributing](CONTRIBUTING.md)
+[Build the beta](#build-the-beta) · [Changelog](CHANGELOG.md#unreleased) · [Roadmap](ROADMAP.md) · [Project guide](AGENTS.md) · [Vela Engine](engine/README.md) · [Testing](docs/TESTING.md) · [Contributing](CONTRIBUTING.md)
 
 ![Vela's new tab page overlooking the Miami skyline](docs/desktop.png)
 
