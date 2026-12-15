@@ -208,8 +208,7 @@ static void open(const CookieIndex &index) {
   if (box.exec() == QDialog::Accepted)
     manageCookies(index, source, site);
 }
-static void install(QAction *anchor) {
-  auto menu = qobject_cast<QMenu *>(anchor->parent());
+static void install(QMenu *menu) {
   if (!menu)
     return;
   auto action = new QAction("Clear site storage…", menu);

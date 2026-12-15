@@ -11,6 +11,12 @@ Vela lets you search a restored session without loading every page. Press **Ctrl
 
 The **0.1.0-beta.1** desktop build uses the Chromium-based Qt WebEngine. [Vela Engine](engine/README.md), our experimental fork of Servo, also powers an [opt-in development tab](engine/README.md#live-tab) for local test pages. The goal is to keep browsing responsive on older laptops. We haven't published comparative performance results yet.
 
+## Themes
+
+Open **Menu → Themes** to switch between Miami Afterglow, Neon Current, Orchid Night and Signal Red. The palette changes immediately without replacing your wallpaper or recoloring websites. Use **Settings → Appearance** to mix backgrounds and accents. Private windows do not save theme changes.
+
+![Neon Current and the grouped menu](docs/themes.png)
+
 ## Omarchy-A touch layout
 
 Run `VELA_OMARCHY_A=1 QT_QPA_PLATFORM=wayland ./target/release/vela` from `desktop/` after building for the target system. Omit `VELA_OMARCHY_A` to keep the desktop layout. No compositor configuration changes are required.

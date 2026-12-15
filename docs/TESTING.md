@@ -17,6 +17,10 @@ done
 /usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_bar.py "$PWD/target/release/vela" "$PWD/../port/empty-" empty
 ```
 
+## Menu and themes
+
+Build the [virtual pointer](../engine/README.md#what-changes-in-the-engine) first. From `desktop/`, run `/usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_themes.py "$PWD/target/release/vela" "$out/seat"`. The test uses the default desktop layout, checks all four theme palettes, then restarts in a 390 × 844 touch layout to check persistence, back navigation and theme selection. It uses a virtual pointer, not a physical touchscreen.
+
 ## Long-page scrolling
 
 Build the virtual pointer as in the [engine guide](../engine/README.md#what-changes-in-the-engine). From `desktop/`, use the same release binary and 1280 × 800 isolated display for each run:
@@ -30,7 +34,7 @@ scroll_test --guard --evidence "$out/guard.png"
 scroll_test --engine "$VELA_ENGINE_BIN" --evidence "$out/engine.png"
 ```
 
-The test sends 480 large wheel events over a local page of 6,000 colored bands. It checks stripe order and continuity during motion and after settling. An invalid sample fails the run and saves the first affected frame if requested. The unguarded comparison can fail on slower systems. Distinct band positions are a movement check, not FPS. The guard reduces distance, so this is not an equal-speed benchmark. A pass cannot exclude artifacts on other hardware or between samples.
+The test sends 480 large wheel events over a local page of 6,000 colored bands. It checks stripe order and continuity during motion and after settling. An invalid sample fails the run and saves the first affected frame if requested. The unguarded comparison can fail on slower systems. Distinct band positions are a movement check, not FPS. The test timestamps each completed capture and reports median, nearest-rank p95 and worst gaps between observed band changes. Invalid frames break the sequence. Compare capture cadence and the final stationary interval separately. These are not compositor timings or input latency; the page may have reached an edge. The guard reduces distance, so this is not an equal-speed benchmark. A pass cannot exclude artifacts on other hardware or between samples.
 
 ## What to check
 

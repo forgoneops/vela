@@ -1,0 +1,6 @@
+# Optimize PNG processing without switching the entire Servo tree to release.
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3

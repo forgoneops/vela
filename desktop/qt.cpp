@@ -555,6 +555,83 @@ public:
   }
 };
 
+#include <QListWidget>
+#include <QScroller>
+// A single popup stays within the window, even when two menus cannot fit.
+class CompactMenu final : public QListWidget {
+  QMenu *root;
+  QList<QAction *> entries;
+  void populate(QMenu *section) {
+    clear();
+    entries.clear();
+    section->aboutToShow();
+    auto append = [&](const QString &title, QAction *action) {
+      auto row = new QListWidgetItem(title, this);
+      row->setSizeHint(QSize(0, 46));
+      entries.append(action);
+      if (action) {
+        row->setIcon(action->icon());
+        if (!action->isEnabled())
+          row->setFlags(Qt::NoItemFlags);
+      }
+    };
+    if (section != root)
+      append("‹   " + section->title(), nullptr);
+    for (auto action : section->actions()) {
+      if (action->isSeparator() || !action->isVisible())
+        continue;
+      QString label = action->text();
+      if (action->menu())
+        label += "   ›";
+      if (action->isChecked())
+        label += "   ✓";
+      append(label, action);
+    }
+    setCurrentRow(0);
+    scrollToTop();
+  }
+  explicit CompactMenu(QMenu *menu) : QListWidget(win), root(menu) {
+    setWindowFlags(Qt::Popup);
+    setAttribute(Qt::WA_DeleteOnClose);
+    setAccessibleName("Browser menu");
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    QScroller::grabGesture(viewport(), QScroller::TouchGesture);
+    const auto &palette = tonePalettes[qBound(0, number("tone", 0), 3)];
+    setStyleSheet(QString("QListWidget{background:%2;border:1px solid %1;"
+                          "padding:5px} QListWidget::item{padding-left:12px;}"
+                          "QListWidget::item:selected,QListWidget::item:hover{"
+                          "background:%3;color:white}")
+                      .arg(win->property("ink").toString(), palette.menu, palette.menuHover));
+    populate(root);
+    auto activate = [this](QListWidgetItem *row) {
+      auto action = entries.value(this->row(row));
+      if (!action)
+        populate(root);
+      else if (action->menu())
+        populate(action->menu());
+      else if (action->isEnabled()) {
+        close();
+        QTimer::singleShot(0, action, &QAction::trigger);
+      }
+    };
+    connect(this, &QListWidget::itemClicked, this, activate);
+    auto enter = new QShortcut(QKeySequence(Qt::Key_Return), this);
+    connect(enter, &QShortcut::activated, this, [this, activate] { activate(currentItem()); });
+    connect(new QShortcut(QKeySequence(Qt::Key_Escape), this), &QShortcut::activated,
+            this, &QWidget::close);
+  }
+public:
+  static void open(QMenu *menu) {
+    auto panel = new CompactMenu(menu);
+    panel->resize(qMin(318, win->width() - 12), qMin(472, win->height() - 16));
+    panel->move(win->mapToGlobal(QPoint(win->width() - panel->width() - 6,
+        touchMode ? win->height() - panel->height() - 8 : 8)));
+    panel->show();
+    panel->setFocus();
+  }
+};
+
 extern "C" int ui(bool priv, bool smoke) {
   testMode = smoke;
   touchMode = qEnvironmentVariableIntValue("VELA_OMARCHY_A") == 1;
@@ -747,28 +824,37 @@ extern "C" int ui(bool priv, bool smoke) {
   btn("add", "New tab", [] { post(1, 0); });
   auto menu = new QMenu(&w);
   auto mb = btn("menu", "Menu", [menu] {
+    if (touchMode || win->width() < 720) {
+      CompactMenu::open(menu);
+      return;
+    }
     auto anchor = win->findChild<QPushButton *>("menuButton");
     const QSize size = menu->sizeHint();
     menu->popup(anchor->mapToGlobal(
-        touchMode ? QPoint(qMax(0, anchor->width() - size.width()),
-                           -size.height() - 4)
-                  : QPoint(anchor->width() - size.width(),
-                           anchor->height() + 4)));
+        QPoint(anchor->width() - size.width(), anchor->height() + 4)));
   });
   mb->setObjectName("menuButton");
   Q_UNUSED(mb);
-  auto item = [&](QString t, QString k, auto f) {
-    auto a = menu->addAction(t);
+  auto tabMenu = new QMenu("Tabs", menu);
+  auto viewMenu = new QMenu("View", menu);
+  auto pageMenu = new QMenu("Page tools", menu);
+  auto libraryMenu = new QMenu("Library", menu);
+  auto privacyMenu = new QMenu("Privacy and security", menu);
+  auto themes = new QMenu("Themes", menu);
+  setupThemes(themes);
+  auto item = [&](QMenu *group, QString t, QString k, auto f) {
+    auto a = group->addAction(t);
     a->setShortcut(QKeySequence(k));
     w.addAction(a);
     QObject::connect(a, &QAction::triggered, &w, f);
+    return a;
   };
   daily::setupDownloads();
   player::setup();
   daily::shortcuts();
-  item("Save page as Markdown…", "Ctrl+Shift+M", markdown::save);
-  item("Save page as PDF…", "Ctrl+P", daily::exportPdf);
-  item("Duplicate tab", "Ctrl+Shift+K", [] {
+  item(pageMenu, "Save page as Markdown…", "Ctrl+Shift+M", markdown::save);
+  item(pageMenu, "Save page as PDF…", "Ctrl+P", daily::exportPdf);
+  item(tabMenu, "Duplicate tab", "Ctrl+Shift+K", [] {
     if (currentEngineTab())
       return;
     auto u = tabUrl(tabs->currentIndex());
@@ -777,24 +863,24 @@ extern "C" int ui(bool priv, bool smoke) {
     else if (daily::webPage(QUrl(u)))
       post(8, 0, u);
   });
-  item("Mute or unmute tab", "Ctrl+M", [] {
+  item(tabMenu, "Mute or unmute tab", "Ctrl+M", [] {
     if (auto v = view())
       v->page()->setAudioMuted(!v->page()->isAudioMuted());
   });
-  item("Downloads", "Ctrl+J", [] {
+  auto downloadAction = item(menu, "Downloads", "Ctrl+J", [] {
     daily::downloads->show();
     daily::downloads->raise();
     daily::downloads->activateWindow();
   });
   QAction *previousSession = nullptr;
   if (!priv) {
-    previousSession = menu->addAction("Restore previous session");
+    previousSession = tabMenu->addAction("Restore previous session");
   }
-  auto pin = menu->addAction("Pin tab");
+  auto pin = tabMenu->addAction("Pin tab");
   pin->setCheckable(true);
   pin->setShortcut(QKeySequence("Ctrl+Shift+Y"));
   w.addAction(pin);
-  QObject::connect(menu, &QMenu::aboutToShow, &w, [pin] {
+  QObject::connect(tabMenu, &QMenu::aboutToShow, &w, [pin] {
     auto current = tabs->currentWidget();
     pin->setEnabled(current && !engineTab::isEngineTab(current));
     pin->setChecked(current && current->property("pinned").toBool());
@@ -839,59 +925,59 @@ extern "C" int ui(bool priv, bool smoke) {
       refreshRail();
     });
   });
-  item("Vertical tabs", "Ctrl+Alt+V", toggleRail);
-  item("Group current tab…", "Ctrl+Alt+G", groupCurrent);
-  item("Independent reader…", "Ctrl+Alt+R", [] { insight::open(true); });
+  item(viewMenu, "Vertical tabs", "Ctrl+Alt+V", toggleRail);
+  item(tabMenu, "Group current tab…", "Ctrl+Alt+G", groupCurrent);
+  item(pageMenu, "Independent reader…", "Ctrl+Alt+R", [] { insight::open(true); });
   if (!priv)
-    item("Share tab with local AI…", "Ctrl+Alt+A",
+    item(pageMenu, "Share tab with local AI…", "Ctrl+Alt+A",
          [] { insight::open(false); });
-  item("Split view", "Ctrl+Alt+S", toggleSplit);
+  item(viewMenu, "Split view", "Ctrl+Alt+S", toggleSplit);
   if (!priv)
-    item("Workspaces…", "Ctrl+Alt+W", manageSpaces);
-  auto protection = menu->addAction("Block ads and trackers");
+    item(libraryMenu, "Workspaces…", "Ctrl+Alt+W", manageSpaces);
+  auto protection = privacyMenu->addAction("Block ads and trackers");
   protection->setCheckable(true);
-  auto cookies = menu->addAction("Block third-party cookies");
+  auto cookies = privacyMenu->addAction("Block third-party cookies");
   cookies->setCheckable(true);
   if (!priv)
-    item("Network privacy…", "Ctrl+Alt+D", privacy::panel);
-  item("Site protection…", "Ctrl+Alt+I", protectionPanel);
-  menu->addSeparator();
-  item("Settings", "Ctrl+,", [] { preferences(); });
+    item(privacyMenu, "Network privacy…", "Ctrl+Alt+D", privacy::panel);
+  item(privacyMenu, "Site protection…", "Ctrl+Alt+I", protectionPanel);
+  QAction *privateAction = nullptr;
+  auto settingsAction = item(menu, "Settings", "Ctrl+,", [] { preferences(); });
   if (!priv)
-    item("Import browser data…", "", [] { preferences(3); });
-  item("Jump to…", "Ctrl+K", [] { post(13, 0); });
-  item("Reopen closed tab", "Ctrl+Shift+T", [] { post(10, 0); });
-  item("Next tab", "Ctrl+Tab", [] {
+    item(libraryMenu, "Import browser data…", "", [] { preferences(3); });
+  item(tabMenu, "Jump to…", "Ctrl+K", [] { post(13, 0); });
+  item(tabMenu, "Reopen closed tab", "Ctrl+Shift+T", [] { post(10, 0); });
+  item(tabMenu, "Next tab", "Ctrl+Tab", [] {
     player::leave();
     if (tabs->count())
       tabs->setCurrentIndex((tabs->currentIndex() + 1) % tabs->count());
   });
-  item("Previous tab", "Ctrl+Shift+Tab", [] {
+  item(tabMenu, "Previous tab", "Ctrl+Shift+Tab", [] {
     if (tabs->count())
       tabs->setCurrentIndex((tabs->currentIndex() + tabs->count() - 1) %
                             tabs->count());
   });
-  item("Zoom in", "Ctrl+=", [] { siteZoom::change(1); });
+  item(viewMenu, "Zoom in", "Ctrl+=", [] { siteZoom::change(1); });
   auto zoomPlus = new QShortcut(QKeySequence("Ctrl++"), &w);
   QObject::connect(zoomPlus, &QShortcut::activated, &w,
                    [] { siteZoom::change(1); });
-  item("Zoom out", "Ctrl+-", [] { siteZoom::change(-1); });
-  item("Reset zoom", "Ctrl+0", [] { siteZoom::change(0); });
-  item("New tab", "Ctrl+T", [] {
+  item(viewMenu, "Zoom out", "Ctrl+-", [] { siteZoom::change(-1); });
+  item(viewMenu, "Reset zoom", "Ctrl+0", [] { siteZoom::change(0); });
+  auto newTabAction = item(menu, "New tab", "Ctrl+T", [] {
     player::leave();
     post(1, 0);
   });
-  item("Close tab", "Ctrl+W", [] {
+  item(tabMenu, "Close tab", "Ctrl+W", [] {
     player::leave();
     if (auto current = tabs->currentWidget())
       closeTabWidget(current);
   });
-  item("Focus address bar", "Ctrl+L", [] {
+  item(pageMenu, "Focus address bar", "Ctrl+L", [] {
     player::leave();
     bar->setFocus();
     bar->selectAll();
   });
-  item("Reload", "Ctrl+R", [] {
+  item(pageMenu, "Reload", "Ctrl+R", [] {
     if (view())
       view()->reload();
     else if (auto eng = currentEngineTab())
@@ -899,22 +985,22 @@ extern "C" int ui(bool priv, bool smoke) {
   });
   auto findBar = new FindBar(box);
   l->addWidget(findBar);
-  item("Find in page", "Ctrl+F", [findBar] { findBar->open(); });
+  item(pageMenu, "Find in page", "Ctrl+F", [findBar] { findBar->open(); });
   if (!priv) {
 #ifdef VELA_KEYRING
-    item("Passwords…", "Ctrl+Alt+P", [] {
+    item(privacyMenu, "Passwords…", "Ctrl+Alt+P", [] {
       extern void managePassword(QWidget *, QWebEngineView *);
       managePassword(win, view());
     });
 #endif
-    item("Save workspace", "Ctrl+Shift+S", [] {
+    item(libraryMenu, "Save workspace", "Ctrl+Shift+S", [] {
       QStringList pages;
       for (int j = 0; j < tabs->count(); j++)
         pages << tabUrl(j);
       post(11, 0, pages.join('\n'));
     });
-    item("Open saved workspace", "Ctrl+Shift+U", [] { post(12, 0); });
-    showMarks = menu->addAction("Show bookmarks bar");
+    item(libraryMenu, "Open saved workspace", "Ctrl+Shift+U", [] { post(12, 0); });
+    showMarks = libraryMenu->addAction("Show bookmarks bar");
     showMarks->setCheckable(true);
     showMarks->setShortcuts(
         {QKeySequence("Ctrl+B"), QKeySequence("Ctrl+Shift+B")});
@@ -923,20 +1009,20 @@ extern "C" int ui(bool priv, bool smoke) {
       prefs["marksBar"] = int(on);
       syncLook(true);
     });
-    item("Add or remove bookmark", "Ctrl+D", [] {
+    item(libraryMenu, "Add or remove bookmark", "Ctrl+D", [] {
       if (view())
         post(5, id(), view()->url().toString());
     });
-    item("Bookmarks", "Ctrl+Shift+O", [] { post(6, 0); });
-    item("History", "Ctrl+H", [] { post(7, 0); });
-    item("Clear browsing data…", "Ctrl+Shift+Delete", [] { post(7, 1); });
-    item("New private window", "Ctrl+Shift+N", [] {
+    item(libraryMenu, "Bookmarks", "Ctrl+Shift+O", [] { post(6, 0); });
+    item(libraryMenu, "History", "Ctrl+H", [] { post(7, 0); });
+    item(privacyMenu, "Clear browsing data…", "Ctrl+Shift+Delete", [] { post(7, 1); });
+    privateAction = item(menu, "New private window", "Ctrl+Shift+N", [] {
       QProcess::startDetached(QCoreApplication::applicationFilePath(),
                               {"--private"});
     });
     addons::init(p->extensionManager());
-    item("Manage extensions…", "Ctrl+Shift+X", addons::show);
-    item("Load unpacked extension…", "", addons::session);
+    item(pageMenu, "Manage extensions…", "Ctrl+Shift+X", addons::show);
+    item(pageMenu, "Load unpacked extension…", "", addons::session);
     auto extButton = new Tool("extensions");
     extButton->setToolTip("Extensions    Ctrl+Shift+X");
     extButton->setAccessibleName("Extensions");
@@ -947,6 +1033,16 @@ extern "C" int ui(bool priv, bool smoke) {
     row->insertWidget(row->indexOf(mb), extButton);
     QObject::connect(extButton, &QPushButton::clicked, &w, addons::show);
   }
+  menu->insertAction(downloadAction, newTabAction);
+  if (privateAction)
+    menu->insertAction(downloadAction, privateAction);
+  menu->insertSeparator(downloadAction);
+  if (!priv)
+    menu->insertMenu(downloadAction, libraryMenu);
+  for (auto *section : {tabMenu, viewMenu, pageMenu, privacyMenu})
+    menu->insertMenu(settingsAction, section);
+  menu->insertSeparator(settingsAction);
+  menu->insertMenu(settingsAction, themes);
   QObject::connect(bar, &QLineEdit::returnPressed, &w, [] {
     if (auto eng = currentEngineTab())
       eng->navigate(bar->text());
@@ -972,7 +1068,7 @@ extern "C" int ui(bool priv, bool smoke) {
   setupLook();
   siteZoom::load();
   if (!priv)
-    daily::setupSession(l, previousSession);
+    daily::setupSession(l, previousSession, privacyMenu);
   guard = new Protection(p);
   p->setUrlRequestInterceptor(guard);
   guard->enabled = number("filter", 1);

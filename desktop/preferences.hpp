@@ -10,8 +10,48 @@ static QJsonObject transfer(int op, int flags = 0, const QString &path = {}) {
 }
 static QString baseStyle;
 static QVariantMap prefs;
-static const QStringList tones = {"Ember", "Jade", "Iris", "Ice"};
-static const QStringList inks = {"#ff9260", "#72daba", "#c0abfa", "#8ccfff"};
+static const QStringList tones = {"Ember", "Jade", "Iris", "Ice", "Cyan",
+                                  "Coral"};
+static const QStringList inks = {"#ff9260", "#72daba", "#c0abfa", "#8ccfff",
+                                 "#45e3f5", "#ff5f63"};
+struct TonePalette {
+  QString name;
+  QString surface;
+  QString chrome;
+  QString input;
+  QString border;
+  QString handle;
+  QString menu;
+  QString menuHover;
+  QString tabSelected;
+  QString tabHover;
+  QString buttonHover;
+  QString providerActive;
+  QString selection;
+};
+static const TonePalette tonePalettes[] = {
+    {"Graphite", "#161617", "#101822", "#222223", "#41464e", "#263441",
+     "#1b2027", "#323a45", "#2b3038", "#252930", "#313131", "#30251f",
+     "#755443"},
+    {"Midnight", "#0c1322", "#08101e", "#142035", "#263b57", "#1a2e47",
+     "#0f192b", "#1b314d", "#172a44", "#122136", "#192c46", "#13293d",
+     "#1f4d63"},
+    {"Black", "#0b0b0c", "#070708", "#151517", "#2f2f34", "#232327", "#111113",
+     "#26262b", "#1f1f24", "#16161a", "#232328", "#26181a", "#592a2d"},
+    {"Plum", "#191124", "#140d1e", "#231833", "#42315a", "#302246", "#1d132a",
+     "#332349", "#2c1f40", "#221733", "#2e2044", "#2c1e3f", "#4d366d"},
+};
+struct ThemePreset {
+  const char *name;
+  int tone;
+  int accent;
+};
+static const ThemePreset themePresets[] = {
+    {"Miami Afterglow", 0, 0},
+    {"Neon Current", 1, 4},
+    {"Orchid Night", 3, 2},
+    {"Signal Red", 2, 5},
+};
 static QString prefFile() {
   return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) +
          "/appearance.ini";
@@ -38,14 +78,38 @@ static void syncLook(bool write = false, bool resetZoom = false) {
   for (auto s :
        {"#f18655", "#d88a65", "#b87b5b", "#ff8955", "#ffad7c", "#ffae84"})
     style.replace(s, ink);
-  if (number("tone", 0) == 1)
-    style.replace("#161617", "#0c111b")
-        .replace("#222223", "#182030")
-        .replace("#242425", "#1f2939");
-  if (number("tone", 0) == 2)
-    style.replace("#161617", "#070707")
-        .replace("#222223", "#131313")
-        .replace("#242425", "#191919");
+  const int tone = number("tone", 0);
+  if (tone > 0 && tone < 4) {
+    const auto &t = tonePalettes[tone];
+    style.replace("QWidget{background:#161617",
+                  QString("QWidget{background:%1").arg(t.surface));
+    style +=
+        QString("\nQWidget#mainPane,QWidget#navBar,QWidget#splitNav,"
+                "QWidget#sidebar,QSplitter,QWidget#shell{background:%1}"
+                "QSplitter::handle{background:%2}"
+                "QLineEdit{border:1px solid %3;background:%4;"
+                "selection-background-color:%5}"
+                "QLineEdit:focus{border-color:%6}"
+                "QFrame#engines{border:1px solid %3;background:%7}")
+            .arg(t.chrome, t.handle, t.border, t.input, t.selection, ink,
+                 t.surface);
+    style +=
+        QString("\nQPushButton:hover{background:%1;color:#ffffff}"
+                "QPushButton#provider[active=\"true\"]{background:%2}"
+                "QPushButton#provider:focus{background:%1}"
+                "QTabBar::tab{color:#b6b6be}"
+                "QTabBar::tab:selected{background:%3;color:#f5f4f8}"
+                "QTabBar::tab:!selected:hover{background:%4}"
+                "QMenu{background:%5;border:1px solid %6}"
+                "QMenu::item:selected{background:%7;color:#ffffff}")
+            .arg(t.buttonHover, t.providerActive, t.tabSelected, t.tabHover,
+                 t.menu, t.border, t.menuHover);
+  }
+  style +=
+      QString("\nQMenu::icon:checked{border:1px solid %1;border-radius:4px}"
+              "QMenu{border-top:2px solid %1}"
+              "QTabBar::tab:selected{border-bottom:2px solid %1}")
+          .arg(ink);
   style.replace("14px 'Schibsted Grotesk'",
                 QString::number(number("size", 14)) + "px 'Schibsted Grotesk'");
   if (number("face", 0) == 0)
@@ -57,8 +121,10 @@ static void syncLook(bool write = false, bool resetZoom = false) {
                  density ? "padding:11px 14px" : "padding:4px 10px")
         .replace("padding:6px 10px",
                  density ? "padding:10px 12px" : "padding:3px 8px");
-  win->setStyleSheet(style);
   win->setProperty("ink", ink);
+  win->setStyleSheet(style);
+  tabs->tabBar()->update();
+  win->update();
   tabs->setTabPosition(number("bottom", 0) ? QTabWidget::South
                                            : QTabWidget::North);
   tabs->tabBar()->setAutoHide(!number("vertical", 0) && number("single", 1));
@@ -81,6 +147,55 @@ static void syncLook(bool write = false, bool resetZoom = false) {
       if (number("sleep", 60) == 0)
         v->page()->setLifecycleState(QWebEnginePage::LifecycleState::Active);
     }
+}
+static QIcon themeSwatch(const QString &bg, const QString &accent) {
+  QPixmap tile(14, 14);
+  tile.fill(Qt::transparent);
+  QPainter p(&tile);
+  p.setRenderHint(QPainter::Antialiasing);
+  auto shape = facet(QRectF(1, 1, 12, 12), 3);
+  p.save();
+  p.setClipPath(shape);
+  p.fillRect(tile.rect(), QColor(bg));
+  p.setPen(Qt::NoPen);
+  p.setBrush(QColor(accent));
+  p.drawPolygon(QPolygon{{13, 1}, {13, 13}, {1, 13}});
+  p.restore();
+  p.setPen(QPen(QColor(255, 255, 255, 76), 1));
+  p.setBrush(Qt::NoBrush);
+  p.drawPath(shape);
+  return QIcon(tile);
+}
+static void setupThemes(QMenu *themes) {
+  if (!themes)
+    return;
+  QList<QAction *> items;
+  for (const auto &preset : themePresets) {
+    const auto &pal = tonePalettes[preset.tone];
+    const auto &ink = inks.value(preset.accent, inks.first());
+    auto *act = themes->addAction(themeSwatch(pal.chrome, ink), preset.name);
+    act->setCheckable(true);
+    act->setProperty("themeTone", preset.tone);
+    act->setProperty("themeAccent", preset.accent);
+    items << act;
+  }
+  auto syncChecked = [items] {
+    const int tone = number("tone", 0);
+    const int accent = number("accent", 0);
+    for (auto *act : items)
+      act->setChecked(act->property("themeTone").toInt() == tone &&
+                      act->property("themeAccent").toInt() == accent);
+  };
+  for (auto *act : items) {
+    QObject::connect(act, &QAction::triggered, themes, [act, syncChecked] {
+      prefs["tone"] = act->property("themeTone").toInt();
+      prefs["accent"] = act->property("themeAccent").toInt();
+      syncLook(true);
+      syncChecked();
+    });
+  }
+  QObject::connect(themes, &QMenu::aboutToShow, themes, syncChecked);
+  syncChecked();
 }
 static void setupLook() {
   baseStyle = win->styleSheet();
@@ -243,8 +358,8 @@ static void preferences(int start = 0) {
   note(appearance, profile->isOffTheRecord()
                        ? "Changes last until this private window closes."
                        : "Changes are saved automatically.");
-  choose(appearance, "Background", "tone", {"Graphite", "Midnight", "Black"},
-         {}, 0);
+  choose(appearance, "Background", "tone",
+         {"Graphite", "Midnight", "Black", "Plum"}, {}, 0);
   auto colors = choose(appearance, "Accent", "accent", tones, {}, 0);
   for (int j = 0; j < inks.size(); j++) {
     QPixmap tile(14, 14);
