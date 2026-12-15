@@ -17,6 +17,10 @@ done
 /usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_bar.py "$PWD/target/release/vela" "$PWD/../port/empty-" empty
 ```
 
+## Menu and themes
+
+Build the [virtual pointer](../engine/README.md#what-changes-in-the-engine) first. From `desktop/`, run `/usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_themes.py "$PWD/target/release/vela" "$out/seat"`. The test uses the default desktop layout, checks all four theme palettes, then restarts in a 390 × 844 touch layout to check persistence, back navigation and theme selection. It uses a virtual pointer, not a physical touchscreen.
+
 ## Long-page scrolling
 
 Build the virtual pointer as in the [engine guide](../engine/README.md#what-changes-in-the-engine). From `desktop/`, use the same release binary and 1280 × 800 isolated display for each run:

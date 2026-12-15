@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Grouped the three-dot menu by task. Narrow windows and Omarchy-A now open categories in a single panel with a back control.
+- Switch between [four interface themes](README.md#themes) from the menu. Regular windows remember the selection. Private changes are temporary.
+
 - The [Vela Engine development build](engine/README.md#live-tab) now uses an optional Cargo configuration to reduce time spent encoding PNG frames during scrolling. Rebuild `vela-tab` with the updated command. Regular Qt WebEngine tabs are unchanged.
 
 - Added an optional [scroll guard](README.md#fast-scrolling) for blank tiles during fast vertical scrolling in regular tabs. Large wheel jumps cover less distance. Added a long-page visual stress test for both renderers.

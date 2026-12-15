@@ -91,10 +91,10 @@ static void restore() {
   waiting = false;
   changed();
 }
-static void setupSession(QVBoxLayout *layout, QAction *reopen) {
+static void setupSession(QVBoxLayout *layout, QAction *reopen, QMenu *privacyMenu) {
   if (profile->isOffTheRecord())
     return;
-  siteStorage::install(reopen);
+  siteStorage::install(privacyMenu);
   if(auto menu=qobject_cast<QMenu*>(reopen->parent()))
     if(auto search=win->findChild<QAction*>("searchTabsAction")) menu->insertAction(reopen,search);
   reopen->setEnabled(false);
