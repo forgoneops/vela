@@ -20,6 +20,33 @@ Never hand-edit build output. The desktop build above regenerates `OUT_DIR/gener
 
 The tracked patch represents changes to upstream files. New files belong in the overlay. Recreate the checkout from the pinned revision in a fresh directory, not over a contributor’s working fork. Check patch application, compare overlay files byte for byte and test the rebuilt helper. Never push Vela work to Servo upstream by default.
 
+## What works today
+
+The Linux desktop beta uses Qt WebEngine for everyday tabs. It supports session restore, sleeping tabs, bookmarks, history, request filtering, site darkening and page export. Extension support is partial. Saving a page as PDF does not mean the browser can display PDF or Office documents.
+
+Vela Engine is our own renderer based on a Servo fork. The opt-in tab is for trusted local test pages only. It supports navigation, wheel input, basic form editing and manual restart. Keep its process separate, use private pipes, never restore it as an ordinary session tab and never send a failed navigation to another renderer automatically.
+
+The Omarchy-A layout is a Linux preview tested in isolated desktop windows. It is not proof of ARM hardware support, an Android release or working device sync. Check [open proposals](https://github.com/forgoneops/vela/pulls) before claiming anything else is available.
+
+## Product requirements
+
+These are design constraints and goals, not a feature list for the current release.
+
+- **Daily use on modest hardware.** Measure startup, idle CPU, memory, tab recovery and scrolling on integrated graphics. Give users visibility into costly tabs before adding controls. Protect unsaved forms, active media and downloads. Keep optional visual effects off the critical path.
+- **Interface.** Take inspiration from Opera GX for quick themes, a configurable sidebar and resource controls. Keep Vela’s own typography, Miami skyline and lighthouse. Group the three-dot menu by task. Keep bookmarks transparent at rest with a favicon beside the title, hover feedback and visible keyboard focus. Preserve a clear mobile layout and per-site dark mode on desktop and mobile.
+- **Documents.** Start with offline PDF viewing, search, zoom and saving. Test links, file picker and drag-and-drop separately. Keep Office handoff distinct from in-tab preview. Never upload documents for conversion without explicit permission.
+- **Migration and extensions.** Prioritize Brave import with preview and rollback. Record Chromium extension compatibility by API and permission, not by store branding. Do not promise full compatibility based on a successful install.
+- **Platforms and sync.** Track Linux desktop, Omarchy-A and Android separately. Start encrypted sync with bookmarks. Verify two-way edits, offline conflicts, deletion and key recovery on isolated profiles before using personal data.
+
+### Agent collaboration: separate modes
+
+| Mode | Required behavior | Acceptance check |
+| --- | --- | --- |
+| Independent browsing | Work in a separate session while the person browses. Do not reuse personal cookies or take over their active tab, keyboard focus or pointer. | Run a browsing task while the person types. Verify the input, cursor, selection, active tab and history stay intact. Cancel the task and confirm it stops. |
+| User-authorized observation | Let the user explicitly share a selected live tab for ongoing analysis. Show the scope, recipient, preview and persistent indicator. Sharing is not permission to act. | Verify nothing is shared before consent. Exclude credentials and private tabs. Stop on revocation or tab closure; do not silently follow a new tab or origin. |
+
+An independent reader is not a full browsing agent. A one-time page snapshot is not continuous observation. Test and describe each capability separately.
+
 ## Direction and next work
 
 Build an everyday browser for modest hardware, with optional tools for agents. Keep ordinary browsing usable while Vela Engine develops independently from its Servo base. The goal is a renderer we can maintain, not a race to change the default.
