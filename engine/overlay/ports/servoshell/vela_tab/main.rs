@@ -119,6 +119,7 @@ struct VelaTabState {
     load_probe: Cell<bool>,
     traversal: RefCell<Option<servo::TraversalId>>,
     resize_pending: Cell<bool>,
+    capture_includes_resize: Cell<bool>,
     capture_started: Cell<Option<Instant>>,
     capture: Rc<RefCell<Option<Result<RgbaImage, String>>>>,
     rendering_context: Rc<SoftwareRenderingContext>,
@@ -141,6 +142,7 @@ impl VelaTabState {
             load_probe: Cell::new(false),
             traversal: RefCell::new(None),
             resize_pending: Cell::new(false),
+            capture_includes_resize: Cell::new(false),
             capture_started: Cell::new(None),
             capture: Rc::default(),
             rendering_context,
@@ -255,7 +257,7 @@ impl VelaTabState {
             None if self.resize_pending.get() => {},
             _ => return,
         }
-        self.resize_pending.set(false);
+        self.capture_includes_resize.set(self.resize_pending.replace(false));
         self.capture_started.set(Some(Instant::now()));
         let capture = self.capture.clone();
         active.take_screenshot(None, move |result| {
@@ -642,6 +644,7 @@ fn main() {
     let mut deferred = None;
     let history_probe = Rc::new(Cell::new(false));
 
+    let mut resize = None;
     'main_loop: loop {
         // Keep pumping Servo even during a continuous stream of input.
         let resume = if state.pending.get().is_none() && !history_probe.get() {
@@ -653,7 +656,6 @@ fn main() {
             }
             None
         };
-        let mut resize = None;
         let mut resuming = resume.is_some();
         for msg in resume.into_iter().chain(stdin_rx.try_iter()).take(64) {
             let resumed = std::mem::take(&mut resuming);
@@ -841,7 +843,11 @@ fn main() {
             }
         }
 
-        if let (Some(active), Some(size)) = (webview.as_ref(), resize)
+        // A resize during a delayed load must supersede its original capture.
+        // Once the capture includes a resize, finish it at that size before
+        // applying the latest request so a stream cannot starve navigation.
+        if (state.capture_started.get().is_none() || !state.capture_includes_resize.get())
+            && let (Some(active), Some(size)) = (webview.as_ref(), resize.take())
             && rendering_context.size() != size
         {
             state.resize_pending.set(true);

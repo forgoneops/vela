@@ -365,6 +365,34 @@ class Navigation(unittest.TestCase):
             else:
                 self.fail(f"no frame at {width}px")
 
+    def test_reload_during_resize_stream(self):
+        self.send("load", nav_id=2, url=self.origin + "/reload")
+        self.expect_navigation(2, "/reload", RED)
+        self.server.hold_reload = True
+        self.server.reload_checkpoint = threading.Event()
+        self.send("reload", nav_id=3)
+        self.assertTrue(self.server.reload_checkpoint.wait(TIMEOUT))
+        self.send("resize", width=700, height=440)
+        self.server.release.set()
+        # Do not stop resizing to let the navigation finish. The helper must
+        # publish the new document even if the latest size keeps changing.
+        deadline = time.monotonic() + 4
+        width = 700
+        while time.monotonic() < deadline:
+            width = 1401 - width
+            self.send("resize", width=width, height=440)
+            for event in self.events_until(time.monotonic() + 0.005):
+                if event["event"] == "frame" and event["nav_id"] == 3:
+                    self.check_pixels(event, BLUE, "reload during continuous resize")
+                    self.send("resize", width=720, height=440)
+                    for final in self.events_until(time.monotonic() + TIMEOUT):
+                        if final["event"] == "frame" and self.frame_center(final)[0] == (720, 440):
+                            self.assertEqual(final["nav_id"], 3)
+                            self.check_pixels(final, BLUE, "final resize after reload")
+                            return
+                    self.fail("lost final resize after reload")
+        self.fail("resize stream starved the reload frame")
+
     def test_resize_burst(self):
         self.send("load", nav_id=2, url=self.origin + "/geometry")
         self.expect_navigation(2, "/geometry", RED)
