@@ -14,7 +14,7 @@ use std::io::{self, BufRead, Cursor};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, bounded};
 use dpi::PhysicalSize;
@@ -112,6 +112,7 @@ enum Barrier {
 
 struct VelaTabState {
     displayed: Cell<Option<i64>>,
+    started: Cell<Instant>,
     pending: Cell<Option<(i64, Barrier)>>,
     history_index: Cell<usize>,
     awaiting_history: Cell<bool>,
@@ -129,6 +130,7 @@ impl VelaTabState {
     fn new(rendering_context: Rc<SoftwareRenderingContext>, writer: ProtocolWriter) -> Self {
         Self {
             displayed: Cell::new(None),
+            started: Cell::new(Instant::now()),
             pending: Cell::new(None),
             history_index: Cell::new(0),
             awaiting_history: Cell::new(false),
@@ -144,6 +146,7 @@ impl VelaTabState {
     }
 
     fn begin(&self, id: Option<i64>, barrier: Barrier) {
+        self.started.set(Instant::now());
         self.pending.set(id.map(|id| (id, barrier)));
     }
 
@@ -266,10 +269,8 @@ impl WebViewDelegate for VelaTabState {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        if matches!(status, LoadStatus::Complete) {
-            self.advance(Barrier::Load);
-        }
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
+            self.advance(Barrier::Load);
             self.emit_state_from_webview(&webview, true);
             self.request_repaint();
         }
@@ -293,8 +294,21 @@ impl WebViewDelegate for VelaTabState {
             .emit_error(&format!("webview crashed: {reason}"));
     }
 
-    fn request_navigation(&self, _webview: WebView, navigation_request: NavigationRequest) {
+    fn request_navigation(&self, webview: WebView, navigation_request: NavigationRequest) {
         if is_loopback_url(&navigation_request.url) {
+            // Servo can publish the new URL before Started, while the previous
+            // document still reports Complete. Fence at the request instead.
+            // Fragment jumps within a document need not fire a load event.
+            if self.pending.get().is_none()
+                && let Some(id) = self.displayed.get()
+                && webview.url().is_some_and(|old| {
+                    let target = &navigation_request.url;
+                    target.fragment().is_none()
+                        || old.as_str().split('#').next() != target.as_str().split('#').next()
+                })
+            {
+                self.begin(Some(id), Barrier::Load);
+            }
             navigation_request.allow();
         } else {
             let blocked_url = navigation_request.url.clone();
@@ -536,10 +550,20 @@ fn main() {
 
     let state = Rc::new(VelaTabState::new(rendering_context.clone(), writer.clone()));
     let mut webview: Option<WebView> = None;
+    let mut deferred = None;
 
     'main_loop: loop {
         // Keep pumping Servo even during a continuous stream of input.
-        for msg in stdin_rx.try_iter().take(64) {
+        let resume = if state.pending.get().is_none() {
+            deferred.take()
+        } else {
+            if state.started.get().elapsed() >= Duration::from_secs(30) {
+                writer.emit_error("navigation timed out");
+                break 'main_loop;
+            }
+            None
+        };
+        for msg in resume.into_iter().chain(stdin_rx.try_iter()).take(64) {
             match msg {
                 StdinMessage::Error(message) => {
                     writer.emit_error(&message);
@@ -556,7 +580,13 @@ fn main() {
                     HostCommand::Forward(_) |
                     HostCommand::Reload(_)
                         if state.pending.get().is_some() => {
-                            writer.emit_error("navigation already pending");
+                            // Qt sends only one outstanding navigation, but a
+                            // page-initiated load can be ahead of it.
+                            if deferred.is_none() {
+                                deferred = Some(StdinMessage::Command(cmd));
+                            } else {
+                                writer.emit_error("navigation already pending");
+                            }
                         },
                     HostCommand::Load(raw_url, id) => match parse_loopback_url(&raw_url) {
                         Ok(url) => {
@@ -620,6 +650,8 @@ fn main() {
                             rendering_context.resize(new_size);
                         }
                     },
+                    HostCommand::Click { .. } | HostCommand::Wheel { .. } | HostCommand::Key { .. }
+                        if state.pending.get().is_some() => {},
                     HostCommand::Click { x, y } => {
                         if let Some(active) = webview.as_ref() {
                             let point = WebViewPoint::Device(DevicePoint::new(x, y));

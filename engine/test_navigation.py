@@ -1,0 +1,218 @@
+"""Linux integration tests. Run python3 engine/test_navigation.py /path/to/vela-tab."""
+
+import base64
+import io
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from PIL import Image
+
+
+TIMEOUT = 15
+RESIZED = (640, 400)
+RED = (255, 0, 0)
+BLUE = (0, 0, 255)
+PAGES = {
+    "/a": b'<!doctype html><body style="background:red">'
+          b'<a href="/b" style="position:fixed;inset:0">Open B</a>',
+    "/b": b'<!doctype html><body style="background:blue">',
+}
+
+
+class FixtureServer(ThreadingHTTPServer):
+    send_headers_early = False
+    requested: threading.Event
+    release: threading.Event
+
+
+class Pages(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        assert isinstance(self.server, FixtureServer)
+        if self.path not in PAGES:
+            self.send_error(404)
+            return
+        body = PAGES[self.path]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        # Only the link case lets Servo commit B's URL before the body.
+        early = self.path == "/b" and self.server.send_headers_early
+        if early:
+            self.end_headers()
+        if self.path == "/b":
+            self.server.requested.set()
+            if not self.server.release.wait(2 * TIMEOUT):
+                return
+        if not early:
+            self.end_headers()
+        self.wfile.write(body)
+
+
+class Navigation(unittest.TestCase):
+    def setUp(self):
+        self.server = FixtureServer(("127.0.0.1", 0), Pages)
+        self.server.requested = threading.Event()
+        self.server.release = threading.Event()
+        self.origin = f"http://127.0.0.1:{self.server.server_port}"
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(self.server.shutdown)
+
+        profile = tempfile.TemporaryDirectory(prefix="vela-navigation-")
+        self.addCleanup(profile.cleanup)
+        env = dict(PATH="/usr/bin:/bin", HOME=profile.name, TMPDIR=profile.name,
+                   XDG_RUNTIME_DIR=profile.name, LIBGL_ALWAYS_SOFTWARE="1")
+        for key in ("CONFIG_HOME", "CACHE_HOME", "DATA_HOME", "STATE_HOME"):
+            env["XDG_" + key] = os.path.join(profile.name, key)
+        self.tab = subprocess.Popen(
+            [self.binary], cwd=profile.name, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+        )
+        self.addCleanup(self.stop_tab)
+        self.addCleanup(self.server.release.set)
+        self.buffer = bytearray()
+        self.send("load", nav_id=1, url=self.origin + "/a")
+        self.expect_navigation(1, "/a", RED)
+
+    def stop_tab(self):
+        try:
+            if self.tab.poll() is None:
+                self.send("close")
+            self.tab.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.tab.kill()
+            self.tab.wait(timeout=3)
+            self.fail("vela-tab did not stop after close")
+        finally:
+            self.tab.stdin.close()
+            self.tab.stdout.close()
+        self.assertEqual(self.tab.returncode, 0)
+
+    def send(self, cmd, **fields):
+        self.tab.stdin.write((json.dumps(dict(cmd=cmd, **fields)) + "\n").encode())
+
+    def events_until(self, deadline):
+        # Read raw chunks so neither a partial line nor Python's read-ahead
+        # can defeat the deadline or hide a frame already in the pipe.
+        while time.monotonic() < deadline:
+            end = self.buffer.find(b"\n")
+            if end < 0:
+                remaining = max(0, deadline - time.monotonic())
+                if not select.select([self.tab.stdout], [], [], remaining)[0]:
+                    return
+                chunk = os.read(self.tab.stdout.fileno(), 65536)
+                if not chunk:
+                    self.fail(f"unexpected EOF from vela-tab (exit {self.tab.poll()})")
+                self.buffer.extend(chunk)
+                continue
+            event = json.loads(self.buffer[:end])
+            del self.buffer[:end + 1]
+            if event["event"] == "error":
+                self.fail(event["message"])
+            yield event
+
+    def check_pixels(self, event, color, context, size=None):
+        raw = base64.b64decode(event["png"], validate=True)
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as image:
+            if size:
+                self.assertEqual(image.size, size, context)
+            pixel = image.convert("RGBA").getpixel((image.width // 2, image.height // 2))
+        if color == BLUE and pixel[:3] == RED:
+            self.fail(f"{context}: stale red A pixels on B, nav_id={event['nav_id']}")
+        self.assertEqual(pixel, (*color, 255), context)
+
+    def expect_navigation(self, nav_id, path, color, *, history=None, size=None):
+        url = None
+        flags = None
+        for event in self.events_until(time.monotonic() + TIMEOUT):
+            if event["nav_id"] != nav_id:
+                continue  # Repaints from the previous command can still be queued.
+            if event["event"] == "history":
+                flags = (event["can_go_back"], event["can_go_forward"])
+            elif event["event"] == "state":
+                url = event["url"]
+            elif event["event"] == "frame":
+                self.assertEqual(url, self.origin + path)
+                self.assertEqual(flags, history)
+                self.check_pixels(event, color, f"nav_id={nav_id} {path}", size)
+                return
+        self.fail(f"no fresh frame for nav_id={nav_id} {path}, url={url}, history={flags}")
+
+    def resize_during_request(self):
+        self.assertTrue(self.server.requested.wait(TIMEOUT), "B was never requested")
+        self.send("resize", width=RESIZED[0], height=RESIZED[1])
+
+    def test_host_navigation(self):
+        self.send("load", nav_id=2, url=self.origin + "/b")
+        self.resize_during_request()
+        for event in self.events_until(time.monotonic() + 1):
+            if event["event"] == "frame" and event["nav_id"] == 2:
+                self.fail("premature nav_id=2 frame while B was blocked")
+        self.server.release.set()
+        self.expect_navigation(2, "/b", BLUE, size=RESIZED)
+
+        self.send("back", nav_id=3)
+        self.expect_navigation(3, "/a", RED)
+        self.send("back", nav_id=4)
+        self.expect_navigation(4, "/a", RED, history=(False, True))
+        self.send("forward", nav_id=5)
+        self.expect_navigation(5, "/b", BLUE)
+        self.send("forward", nav_id=6)
+        self.expect_navigation(6, "/b", BLUE, history=(True, False))
+
+        self.server.requested.clear()
+        self.send("reload", nav_id=7)
+        self.expect_navigation(7, "/b", BLUE)
+        self.assertTrue(self.server.requested.is_set(), "reload did not request B")
+
+    def test_back_during_link(self):
+        self.server.send_headers_early = True
+        self.send("click", x=100, y=100)
+        self.resize_during_request()
+        self.send("back", nav_id=2)
+        for event in self.events_until(time.monotonic() + 0.5):
+            if event.get("nav_id") == 2:
+                self.fail("Back ran before the link finished loading")
+        self.server.release.set()
+        self.expect_navigation(2, "/a", RED, size=RESIZED)
+
+    def test_link_first_frame(self):
+        self.server.send_headers_early = True
+        self.send("click", x=100, y=100)
+        self.resize_during_request()
+        # A page-initiated navigation can retain A's nav_id. Keep every
+        # event in wire order across the release, including queued states.
+        changed = False
+        for phase in ("blocked", "released"):
+            if phase == "released":
+                self.server.release.set()
+            deadline = time.monotonic() + (1 if phase == "blocked" else TIMEOUT)
+            for event in self.events_until(deadline):
+                if event["event"] == "state" and event["url"] == self.origin + "/b":
+                    changed = True
+                elif changed and event["event"] == "frame":
+                    self.check_pixels(event, BLUE, f"first frame after link URL changed ({phase})")
+                    return
+        self.fail("no frame after link URL changed" if changed else "link URL never changed to B")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    Navigation.binary = Path(sys.argv[1]).resolve(strict=True)
+    unittest.main(argv=sys.argv[:1], verbosity=2)
