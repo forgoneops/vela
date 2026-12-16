@@ -258,9 +258,16 @@ impl WebViewDelegate for VelaTabState {
     fn notify_url_changed(&self, webview: WebView, url: Url) {
         // The committed URL can arrive before Started. A request alone is
         // insufficient: a subframe or HTTP 204/205 may never replace the page.
-        let matches_request = self.requested.borrow().as_ref() == Some(&url);
-        if matches_request && *self.current_url.borrow() != url.as_str() {
+        let changed_document_url =
+            self.current_url.borrow().split('#').next() != url.as_str().split('#').next();
+        let request = self.requested.borrow_mut().take();
+        if let Some(target) = request && changed_document_url {
             self.document_started();
+            // A different URL can be a redirect or an unrelated pushState
+            // following an aborted load. The latter never sends Complete.
+            if target != url {
+                self.advance(Barrier::Load);
+            }
         }
         *self.current_url.borrow_mut() = url.to_string();
         self.emit_state_from_webview(&webview, false);
@@ -629,6 +636,27 @@ fn main() {
                             state.set_pending_url(&url);
                             if let Some(active) = webview.as_ref() {
                                 active.load(url);
+                                // A top-level 204/205 drops the pending pipeline without
+                                // changing history or sending Complete. Servo defers
+                                // screenshot readiness until pending changes resolve,
+                                // including aborts. Never interpret elapsed time as success.
+                                if let Some(id) = id {
+                                    let weak = Rc::downgrade(&state);
+                                    let pixel = euclid::Box2D::from_origin_and_size(
+                                        euclid::Point2D::new(0.0, 0.0),
+                                        euclid::Size2D::new(1.0, 1.0),
+                                    );
+                                    let rect = servo::WebViewRect::Device(pixel);
+                                    active.take_screenshot(Some(rect), move |result| {
+                                        if result.is_ok()
+                                            && let Some(state) = weak.upgrade()
+                                            && state.pending.get() == Some((id, Barrier::Load))
+                                            && state.awaiting_history.replace(false)
+                                        {
+                                            state.advance(Barrier::Load);
+                                        }
+                                    });
+                                }
                             } else {
                                 let created =
                                     WebViewBuilder::new(&servo, rendering_context.clone())

@@ -4,7 +4,7 @@ Vela Engine is an experimental browser engine based on [Servo at `de9da00dea`](h
 
 ## Live tab
 
-After building the matching helper, run `python3 engine/test_navigation.py /path/to/vela-tab` from the Vela repository root (Linux, Pillow). The test holds a local response open during resize, checks the first destination pixels after a link click and exercises Back during loading, history boundaries and reload.
+After building the matching helper, run `python3 engine/test_navigation.py /path/to/vela-tab` from the Vela repository root (Linux, Pillow). The test holds a local response open during resize, checks the first destination pixels after a link click and exercises Back during loading, history boundaries, reload, redirects, stopped documents, iframe links and HTTP 204/205 responses on an existing tab. Fragment URL checks do not establish scroll position restoration.
 
 If the renderer exits unexpectedly, the tab clears the last frame and displays an error. **Restart Vela Engine** starts a fresh process and requests the local URL again. It does not restore form values, JavaScript state or navigation history. Close the tab instead if you do not want to repeat the request.
 

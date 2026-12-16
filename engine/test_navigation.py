@@ -25,6 +25,13 @@ PAGES = {
     "/a": b'<!doctype html><body style="background:red">'
           b'<a href="/b" style="position:fixed;inset:0">Open B</a>',
     "/b": b'<!doctype html><body style="background:blue">',
+    "/stop": b'<!doctype html><body style="background:blue"><script>window.stop()</script>',
+    "/via": b'<!doctype html><body style="background:red">'
+            b'<a href="/redirect" style="position:fixed;inset:0">Redirect</a>',
+    "/spa": b'<!doctype html><body style="background:red">'
+            b'<a href="/204" style="position:fixed;inset:0">Empty</a>'
+            b'<button style="position:fixed;left:200px;top:50px;width:120px;height:100px" '
+            b'onclick="history.pushState(null, null, `/route`);document.body.style.background=`blue`">Go</button>',
     "/link204": b'<!doctype html><body style="background:red">'
                 b'<a href="/204" style="position:fixed;inset:0">No Content</a>',
     "/link205": b'<!doctype html><body style="background:red">'
@@ -50,6 +57,11 @@ class Pages(BaseHTTPRequestHandler):
 
     def do_GET(self):
         assert isinstance(self.server, FixtureServer)
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/b")
+            self.end_headers()
+            return
         if self.path in ("/204", "/205"):
             self.send_response(int(self.path[1:]))
             self.send_header("Content-Length", "0")
@@ -237,6 +249,49 @@ class Navigation(unittest.TestCase):
                 return
         self.fail("no replacement frame after JS reload")
 
+    def test_history_api_after_no_content(self):
+        self.send("load", nav_id=2, url=self.origin + "/spa")
+        self.expect_navigation(2, "/spa", RED)
+        self.send("click", x=100, y=100)
+        self.assertTrue(self.server.requested.wait(TIMEOUT))
+        self.send("click", x=250, y=100)
+        self.expect_parent_color(BLUE, "pushState after 204 did not repaint")
+
+    def test_stopped_document(self):
+        self.send("load", nav_id=2, url=self.origin + "/stop")
+        self.expect_navigation(2, "/stop", BLUE)
+        self.send("back", nav_id=3)
+        self.expect_navigation(3, "/a", RED)
+
+    def test_link_redirect(self):
+        self.send("load", nav_id=2, url=self.origin + "/via")
+        self.expect_navigation(2, "/via", RED)
+        self.check_link_first_frame()
+
+    def test_delayed_redirect(self):
+        self.send("load", nav_id=2, url=self.origin + "/redirect")
+        self.resize_during_request()
+        for event in self.events_until(time.monotonic() + 0.5):
+            if event["event"] == "frame" and event["nav_id"] == 2:
+                self.fail("redirect returned the old document before B responded")
+        self.server.release.set()
+        self.expect_navigation(2, "/b", BLUE, size=RESIZED)
+
+    def test_host_fragment(self):
+        self.send("load", nav_id=2, url=self.origin + "/a#section")
+        self.expect_navigation(2, "/a#section", RED)
+        self.send("back", nav_id=3)
+        self.expect_navigation(3, "/a", RED)
+        self.send("forward", nav_id=4)
+        self.expect_navigation(4, "/a#section", RED)
+
+    def test_host_no_content(self):
+        for nav_id, status in enumerate((204, 205), 2):
+            self.server.requested.clear()
+            self.send("load", nav_id=nav_id, url=f"{self.origin}/{status}")
+            self.expect_navigation(nav_id, "/a", RED)
+            self.assertTrue(self.server.requested.is_set())
+
     def test_host_navigation(self):
         self.send("load", nav_id=2, url=self.origin + "/b")
         self.resize_during_request()
@@ -272,6 +327,9 @@ class Navigation(unittest.TestCase):
         self.expect_navigation(2, "/a", RED, size=RESIZED)
 
     def test_link_first_frame(self):
+        self.check_link_first_frame()
+
+    def check_link_first_frame(self):
         self.server.send_headers_early = True
         self.send("click", x=100, y=100)
         self.resize_during_request()
