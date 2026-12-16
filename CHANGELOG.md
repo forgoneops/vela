@@ -15,6 +15,8 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 
 ### Vela Engine · experimental
 
+- **Window resizing.** The experimental Linux tab waits for the page to update its layout before showing the first frame at a new size. During rapid resizing it can skip intermediate sizes. Rebuild `vela-tab` to use the fix.
+
 - **Reload tests.** Linux tests now check that resizing a tab during a slow reload does not expose the old page as the new one. They cover delays before headers and before the response body. No runtime change. [#17](https://github.com/forgoneops/vela/pull/17)
 
 - **Scroll position.** On local pages, Back and Forward now restore the viewport after fragment jumps and `pushState` calls, including separate entries with identical URLs. Pages can opt out with `history.scrollRestoration = "manual"`. This applies to the current document, not nested scroll areas or a restarted tab. [#16](https://github.com/forgoneops/vela/pull/16)

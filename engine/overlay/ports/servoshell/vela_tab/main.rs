@@ -107,7 +107,6 @@ enum Barrier {
     Load,
     History(usize),
     Ready,
-    Capturing,
 }
 
 struct VelaTabState {
@@ -117,7 +116,10 @@ struct VelaTabState {
     pending: Cell<Option<(i64, Barrier)>>,
     history_index: Cell<usize>,
     awaiting_history: Cell<bool>,
+    load_probe: Cell<bool>,
     traversal: RefCell<Option<servo::TraversalId>>,
+    resize_pending: Cell<bool>,
+    capture_started: Cell<Option<Instant>>,
     capture: Rc<RefCell<Option<Result<RgbaImage, String>>>>,
     rendering_context: Rc<SoftwareRenderingContext>,
     writer: ProtocolWriter,
@@ -136,7 +138,10 @@ impl VelaTabState {
             pending: Cell::new(None),
             history_index: Cell::new(0),
             awaiting_history: Cell::new(false),
+            load_probe: Cell::new(false),
             traversal: RefCell::new(None),
+            resize_pending: Cell::new(false),
+            capture_started: Cell::new(None),
             capture: Rc::default(),
             rendering_context,
             writer,
@@ -148,6 +153,10 @@ impl VelaTabState {
     }
 
     fn begin(&self, id: Option<i64>, barrier: Barrier) {
+        // A resize capture may still belong to the outgoing document.
+        if self.capture_started.get().is_some() {
+            self.resize_pending.set(true);
+        }
         self.requested.borrow_mut().take();
         self.started.set(Instant::now());
         self.pending.set(id.map(|id| (id, barrier)));
@@ -165,9 +174,11 @@ impl VelaTabState {
                 euclid::Size2D::new(1.0, 1.0),
             );
             let rect = servo::WebViewRect::Device(pixel);
+            self.load_probe.set(true);
             active.take_screenshot(Some(rect), move |result| {
+                let Some(state) = weak.upgrade() else { return };
+                state.load_probe.set(false);
                 if result.is_ok()
-                    && let Some(state) = weak.upgrade()
                     && state.pending.get() == Some((id, Barrier::Load))
                     && (reload || state.awaiting_history.replace(false))
                 {
@@ -192,39 +203,64 @@ impl VelaTabState {
         }
     }
 
-    // History restoration can skip load events. Once Servo confirms the target
-    // index (or completes a load/reload), fence the compositor's display lists.
-    fn poll_navigation(&self, active: &WebView) {
-        match self.pending.get() {
-            Some((id, Barrier::Ready))
-                if !self.awaiting_history.get() &&
-                    self.traversal.borrow().is_none() &&
-                    active.url().as_ref().is_some_and(is_loopback_url) =>
-            {
-                self.pending.set(Some((id, Barrier::Capturing)));
-                let capture = self.capture.clone();
-                active.take_screenshot(None, move |result| {
-                    *capture.borrow_mut() = Some(result.map_err(|err| format!("{err:?}")));
+    // Servo can repaint a resized surface before applying media queries. Its
+    // screenshot path waits for the script rendering epoch and WebRender.
+    // Keep one capture in flight: Servo can share a readiness reply across
+    // outstanding requests, so drain a superseded capture before retrying.
+    fn poll_capture(&self, active: &WebView, history_probe: bool) {
+        if let Some(started) = self.capture_started.get() {
+            let Some(result) = self.capture.borrow_mut().take() else {
+                if started.elapsed() >= Duration::from_secs(30) {
+                    self.writer.emit_error("frame capture timed out");
+                    self.closed.set(true);
+                }
+                return;
+            };
+            self.capture_started.set(None);
+            if !self.resize_pending.get() {
+                let size = self.rendering_context.size();
+                let png = result.and_then(|image| {
+                    if image.dimensions() != (size.width, size.height) {
+                        return Err("unexpected capture dimensions".to_owned());
+                    }
+                    encode_png_base64(image)
                 });
-            },
-            Some((id, Barrier::Capturing)) => {
-                if let Some(result) = self.capture.borrow_mut().take() {
-                    match result.and_then(encode_png_base64) {
-                        Ok(png) => {
+                match png {
+                    Ok(png) => {
+                        if let Some((id, Barrier::Ready)) = self.pending.get() {
                             self.displayed.set(Some(id));
                             self.pending.set(None);
                             self.emit_state_from_webview(active, true);
-                            self.writer.emit_frame(Some(id), &png);
-                        },
-                        Err(err) => {
-                            self.writer.emit_error(&format!("navigation capture: {err}"));
-                            self.closed.set(true);
-                        },
-                    }
+                        }
+                        self.writer.emit_frame(self.displayed.get(), &png);
+                    },
+                    Err(err) => {
+                        self.writer.emit_error(&format!("frame capture: {err}"));
+                        self.closed.set(true);
+                    },
                 }
-            },
-            _ => {},
+                return;
+            }
         }
+
+        // A probe requested before the resize could release a newer screenshot.
+        if history_probe || self.load_probe.get() {
+            return;
+        }
+        match self.pending.get() {
+            Some((_, Barrier::Ready))
+                if !self.awaiting_history.get() &&
+                    self.traversal.borrow().is_none() &&
+                    active.url().as_ref().is_some_and(is_loopback_url) => {},
+            None if self.resize_pending.get() => {},
+            _ => return,
+        }
+        self.resize_pending.set(false);
+        self.capture_started.set(Some(Instant::now()));
+        let capture = self.capture.clone();
+        active.take_screenshot(None, move |result| {
+            *capture.borrow_mut() = Some(result.map_err(|err| format!("{err:?}")));
+        });
     }
 
     fn take_needs_repaint(&self) -> bool {
@@ -530,7 +566,10 @@ fn paint_and_emit_frame(
 
     webview.paint();
     // Painting drives Servo's screenshot callback even while output is gated.
-    if state.pending.get().is_some() {
+    if state.pending.get().is_some()
+        || state.resize_pending.get()
+        || state.capture_started.get().is_some()
+    {
         rendering_context.present();
         return;
     }
@@ -614,6 +653,7 @@ fn main() {
             }
             None
         };
+        let mut resize = None;
         let mut resuming = resume.is_some();
         for msg in resume.into_iter().chain(stdin_rx.try_iter()).take(64) {
             let resumed = std::mem::take(&mut resuming);
@@ -711,8 +751,8 @@ fn main() {
                     },
                     HostCommand::Resize { width, height } => {
                         let new_size = PhysicalSize::new(width, height);
-                        if let Some(active) = webview.as_ref() {
-                            active.resize(new_size);
+                        if webview.is_some() {
+                            resize = Some(new_size);
                         } else {
                             rendering_context.resize(new_size);
                         }
@@ -801,6 +841,12 @@ fn main() {
             }
         }
 
+        if let (Some(active), Some(size)) = (webview.as_ref(), resize)
+            && rendering_context.size() != size
+        {
+            state.resize_pending.set(true);
+            active.resize(size);
+        }
         servo.spin_event_loop();
 
         if state.take_needs_repaint()
@@ -809,7 +855,7 @@ fn main() {
             paint_and_emit_frame(active, &rendering_context, &writer, &state);
         }
         if let Some(active) = webview.as_ref() {
-            state.poll_navigation(active);
+            state.poll_capture(active, history_probe.get());
         }
 
         if state.is_closed() {
