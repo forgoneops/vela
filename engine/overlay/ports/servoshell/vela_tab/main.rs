@@ -153,6 +153,30 @@ impl VelaTabState {
         self.pending.set(id.map(|id| (id, barrier)));
     }
 
+    fn probe_aborted_load(self: &Rc<Self>, active: &WebView, id: Option<i64>, reload: bool) {
+        // A top-level 204/205 drops the pending pipeline without
+        // changing history or sending Complete. Servo defers
+        // screenshot readiness until pending changes resolve,
+        // including aborts. Never interpret elapsed time as success.
+        if let Some(id) = id {
+            let weak = Rc::downgrade(self);
+            let pixel = euclid::Box2D::from_origin_and_size(
+                euclid::Point2D::new(0.0, 0.0),
+                euclid::Size2D::new(1.0, 1.0),
+            );
+            let rect = servo::WebViewRect::Device(pixel);
+            active.take_screenshot(Some(rect), move |result| {
+                if result.is_ok()
+                    && let Some(state) = weak.upgrade()
+                    && state.pending.get() == Some((id, Barrier::Load))
+                    && (reload || state.awaiting_history.replace(false))
+                {
+                    state.advance(Barrier::Load);
+                }
+            });
+        }
+    }
+
     fn document_started(&self) {
         if self.pending.get().is_none() && let Some(id) = self.displayed.get() {
             self.writer.emit_navigation(id);
@@ -636,27 +660,7 @@ fn main() {
                             state.set_pending_url(&url);
                             if let Some(active) = webview.as_ref() {
                                 active.load(url);
-                                // A top-level 204/205 drops the pending pipeline without
-                                // changing history or sending Complete. Servo defers
-                                // screenshot readiness until pending changes resolve,
-                                // including aborts. Never interpret elapsed time as success.
-                                if let Some(id) = id {
-                                    let weak = Rc::downgrade(&state);
-                                    let pixel = euclid::Box2D::from_origin_and_size(
-                                        euclid::Point2D::new(0.0, 0.0),
-                                        euclid::Size2D::new(1.0, 1.0),
-                                    );
-                                    let rect = servo::WebViewRect::Device(pixel);
-                                    active.take_screenshot(Some(rect), move |result| {
-                                        if result.is_ok()
-                                            && let Some(state) = weak.upgrade()
-                                            && state.pending.get() == Some((id, Barrier::Load))
-                                            && state.awaiting_history.replace(false)
-                                        {
-                                            state.advance(Barrier::Load);
-                                        }
-                                    });
-                                }
+                                state.probe_aborted_load(active, id, false);
                             } else {
                                 let created =
                                     WebViewBuilder::new(&servo, rendering_context.clone())
@@ -700,6 +704,7 @@ fn main() {
                         if let Some(active) = webview.as_ref() {
                             state.begin(id, Barrier::Load);
                             active.reload();
+                            state.probe_aborted_load(active, id, true);
                         } else {
                             writer.emit_error("cannot reload before loading a page");
                         }

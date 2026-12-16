@@ -125,6 +125,8 @@ function advance(){
 
 
 class FixtureServer(ThreadingHTTPServer):
+    reload_status: int | None = None
+    reload_done: threading.Event
     send_headers_early = False
     requested: threading.Event
     release: threading.Event
@@ -140,6 +142,12 @@ class Pages(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", "/b")
             self.end_headers()
+            return
+        if self.path == "/reload" and self.server.requested.is_set() and self.server.reload_status:
+            self.send_response(self.server.reload_status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.server.reload_done.set()
             return
         if self.path in ("/204", "/205"):
             self.send_response(int(self.path[1:]))
@@ -308,6 +316,24 @@ class Navigation(unittest.TestCase):
         self.expect_parent_color(RED, "parent load handler did not paint red")
         self.send("click", x=100, y=100)
         self.expect_parent_color(BLUE, "parent did not repaint blue after iframe link navigation")
+
+    def check_no_content_reload(self, status):
+        self.server.reload_status = status
+        self.server.reload_done = threading.Event()
+        self.send("load", nav_id=2, url=self.origin + "/reload")
+        self.expect_navigation(2, "/reload", RED)
+        self.send("reload", nav_id=3)
+        self.assertTrue(self.server.reload_done.wait(TIMEOUT))
+        self.expect_navigation(3, "/reload", RED)
+        self.server.reload_status = None
+        self.send("reload", nav_id=4)
+        self.expect_navigation(4, "/reload", BLUE)
+
+    def test_reload_204(self):
+        self.check_no_content_reload(204)
+
+    def test_reload_205(self):
+        self.check_no_content_reload(205)
 
     def test_same_url_script_reload(self):
         self.send("load", nav_id=2, url=self.origin + "/reload")
