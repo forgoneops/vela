@@ -322,3 +322,400 @@ index 1ab465b05..891594e73 100644
 +
  [lints]
  workspace = true
+diff --git a/components/constellation/constellation.rs b/components/constellation/constellation.rs
+index 4f20c3692..16b93aa6e 100644
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -4823,8 +4823,21 @@ where
+         traversal_request: SessionHistoryTraversalRequest,
+     ) -> Option<SessionHistoryTraversalRequest> {
+         let mut browsing_context_changes = FxHashMap::<BrowsingContextId, NeedsToReload>::default();
++        // Joint traversal can cross several entries in one document and unrelated
++        // entries in other frames. Count only the steps taken by each live pipeline.
+         let mut pipeline_changes =
+-            FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
++            FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl, usize)>::default();
++        let mut record_step =
++            |pipeline_id, url: &ServoUrl, state: Option<Option<HistoryStateId>>| {
++                let (previous_state, steps) = pipeline_changes
++                    .get(&pipeline_id)
++                    .map_or((None, 0), |(state, _, steps)| (*state, *steps));
++                // Hash steps keep the state from the last Pipeline step, if any.
++                pipeline_changes.insert(
++                    pipeline_id,
++                    (state.unwrap_or(previous_state), url.clone(), steps + 1),
++                );
++            };
+         let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
+         let webview_id = traversal_request.webview_id;
+ 
+@@ -4864,9 +4877,10 @@ where
+                                 ..
+                             } => match *pipeline_reloader {
+                                 NeedsToReload::No(pipeline_id) => {
+-                                    pipeline_changes.insert(
++                                    record_step(
+                                         pipeline_id,
+-                                        (Some(new_history_state_id), new_url.clone()),
++                                        new_url,
++                                        Some(Some(new_history_state_id)),
+                                     );
+                                 },
+                                 NeedsToReload::Yes(pipeline_id, ..) => {
+@@ -4879,10 +4893,7 @@ where
+                                 ..
+                             } => match *pipeline_reloader {
+                                 NeedsToReload::No(pipeline_id) => {
+-                                    let state = pipeline_changes
+-                                        .get(&pipeline_id)
+-                                        .and_then(|change| change.0);
+-                                    pipeline_changes.insert(pipeline_id, (state, new_url.clone()));
++                                    record_step(pipeline_id, new_url, None);
+                                 },
+                                 NeedsToReload::Yes(pipeline_id, ..) => {
+                                     url_to_load.insert(pipeline_id, new_url.clone());
+@@ -4921,10 +4932,7 @@ where
+                                 ..
+                             } => match *pipeline_reloader {
+                                 NeedsToReload::No(pipeline_id) => {
+-                                    pipeline_changes.insert(
+-                                        pipeline_id,
+-                                        (old_history_state_id, old_url.clone()),
+-                                    );
++                                    record_step(pipeline_id, old_url, Some(old_history_state_id));
+                                 },
+                                 NeedsToReload::Yes(pipeline_id, ..) => {
+                                     url_to_load.insert(pipeline_id, old_url.clone());
+@@ -4936,10 +4944,7 @@ where
+                                 ..
+                             } => match *pipeline_reloader {
+                                 NeedsToReload::No(pipeline_id) => {
+-                                    let state = pipeline_changes
+-                                        .get(&pipeline_id)
+-                                        .and_then(|change| change.0);
+-                                    pipeline_changes.insert(pipeline_id, (state, old_url.clone()));
++                                    record_step(pipeline_id, old_url, None);
+                                 },
+                                 NeedsToReload::Yes(pipeline_id, ..) => {
+                                     url_to_load.insert(pipeline_id, old_url.clone());
+@@ -4967,8 +4972,12 @@ where
+             })
+             .collect();
+ 
+-        for (pipeline_id, (history_state_id, url)) in pipeline_changes.drain() {
+-            self.update_pipeline_history_state(pipeline_id, history_state_id, url);
++        for (pipeline_id, (history_state_id, url, steps)) in pipeline_changes.drain() {
++            let traversal = match traversal_request.direction {
++                TraversalDirection::Back(_) => TraversalDirection::Back(steps),
++                TraversalDirection::Forward(_) => TraversalDirection::Forward(steps),
++            };
++            self.update_pipeline_history_state(pipeline_id, history_state_id, url, traversal);
+         }
+ 
+         self.notify_history_changed(webview_id);
+@@ -5242,12 +5251,14 @@ where
+         pipeline_id: PipelineId,
+         history_state_id: Option<HistoryStateId>,
+         url: ServoUrl,
++        traversal: TraversalDirection,
+     ) {
+         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
+             pipeline.history_state_id = history_state_id;
+             pipeline.url = url.clone();
+         }
+-        let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
++        let msg =
++            ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url, traversal);
+         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
+     }
+ 
+diff --git a/components/script/dom/document/document.rs b/components/script/dom/document/document.rs
+index 02cec1e8a..649a99d4f 100644
+--- a/components/script/dom/document/document.rs
++++ b/components/script/dom/document/document.rs
+@@ -1570,6 +1570,18 @@ impl Document {
+         None
+     }
+ 
++    /// Update :target without starting a fragment scroll that would compete
++    /// with the saved viewport position.
++    pub(crate) fn update_target_for_history_traversal(
++        &self,
++        cx: &mut JSContext,
++        fragment: Option<&str>,
++    ) {
++        let part = fragment.and_then(|fragment| self.select_indicated_part(cx, fragment));
++        let target = part.as_ref().and_then(|node| node.downcast::<Element>());
++        self.set_target_element(cx.no_gc(), target);
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#scroll-to-the-fragment-identifier>
+     pub(crate) fn scroll_to_the_fragment(&self, cx: &mut JSContext, fragment: &str) {
+         // Step 1. If document's indicated part is null, then set document's target element to null.
+diff --git a/components/script/dom/window/history.rs b/components/script/dom/window/history.rs
+index 1ab44b9e8..334a47b36 100644
+--- a/components/script/dom/window/history.rs
++++ b/components/script/dom/window/history.rs
+@@ -12,6 +12,7 @@ use js::jsval::{JSVal, NullValue, UndefinedValue};
+ use js::rust::{HandleValue, MutableHandleValue};
+ use net_traits::CoreResourceMsg;
+ use profile_traits::generic_channel;
++use script_bindings::cell::DomRefCell;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
+ use servo_base::generic_channel::GenericSend;
+ use servo_base::id::HistoryStateId;
+@@ -21,9 +22,9 @@ use servo_constellation_traits::{
+ };
+ use servo_url::ServoUrl;
+ 
+-use crate::dom::bindings::codegen::Bindings::HistoryBinding::HistoryMethods;
++use crate::dom::bindings::codegen::Bindings::HistoryBinding::{HistoryMethods, ScrollRestoration};
+ use crate::dom::bindings::codegen::Bindings::LocationBinding::Location_Binding::LocationMethods;
+-use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
+ use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::reflector::DomGlobal;
+@@ -50,6 +51,11 @@ pub(crate) struct History {
+     state: Heap<JSVal>,
+     #[no_trace]
+     state_id: Cell<Option<HistoryStateId>>,
++    manual_scroll: Cell<bool>,
++    // The active entry lives in the viewport. The nearest entries are last
++    // in each stack. An entry predating this Document may lack a snapshot.
++    past_scroll_positions: DomRefCell<Vec<Option<(f32, f32, bool)>>>,
++    future_scroll_positions: DomRefCell<Vec<Option<(f32, f32, bool)>>>,
+ }
+ 
+ impl History {
+@@ -59,6 +65,9 @@ impl History {
+             window: Dom::from_ref(window),
+             state: Heap::default(),
+             state_id: Cell::new(None),
++            manual_scroll: Cell::new(false),
++            past_scroll_positions: DomRefCell::new(Vec::new()),
++            future_scroll_positions: DomRefCell::new(Vec::new()),
+         }
+     }
+ 
+@@ -88,6 +97,35 @@ impl History {
+         Ok(())
+     }
+ 
++    pub(crate) fn push_scroll_position(&self, cx: &mut JSContext) {
++        let offset = self.window.scroll_offset(cx);
++        self.past_scroll_positions
++            .borrow_mut()
++            .push(Some((offset.x, offset.y, self.manual_scroll.get())));
++        self.future_scroll_positions.borrow_mut().clear();
++    }
++
++    fn traverse_scroll_positions(
++        &self,
++        cx: &mut JSContext,
++        traversal: TraversalDirection,
++    ) -> Option<(f32, f32, bool)> {
++        let offset = self.window.scroll_offset(cx);
++        let mut past = self.past_scroll_positions.borrow_mut();
++        let mut future = self.future_scroll_positions.borrow_mut();
++        let (from, to, steps) = match traversal {
++            TraversalDirection::Back(steps) => (&mut past, &mut future, steps),
++            TraversalDirection::Forward(steps) => (&mut future, &mut past, steps),
++        };
++        // Move skipped snapshots intact without scrolling through intermediate entries.
++        let mut position = Some((offset.x, offset.y, self.manual_scroll.get()));
++        for _ in 0..steps {
++            to.push(position);
++            position = from.pop().flatten();
++        }
++        position
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#history-traversal>
+     /// Steps 5-16
+     pub(crate) fn activate_state(
+@@ -95,7 +133,11 @@ impl History {
+         cx: &mut JSContext,
+         state_id: Option<HistoryStateId>,
+         url: ServoUrl,
++        traversal: TraversalDirection,
+     ) {
++        let position = self.traverse_scroll_positions(cx, traversal);
++        self.manual_scroll.set(position.is_some_and(|(_, _, manual)| manual));
++        let entry_depth = self.past_scroll_positions.borrow().len();
+         // Steps 5
+         let document = self.window.Document();
+         let old_url = document.url();
+@@ -105,7 +147,11 @@ impl History {
+         let hash_changed = old_url.fragment() != url.fragment();
+ 
+         // Step 8
+-        if let Some(fragment) = url.fragment() {
++        if position.is_some() {
++            if hash_changed {
++                document.update_target_for_history_traversal(cx, url.fragment());
++            }
++        } else if let Some(fragment) = url.fragment() {
+             document.scroll_to_the_fragment(cx, fragment);
+         }
+ 
+@@ -161,6 +207,15 @@ impl History {
+             );
+         }
+ 
++        // Step 16.2: popstate handlers can rebuild the scrollable area.
++        // Do not scroll a replacement branch created inside the handler.
++        if let Some((x, y, _)) = position
++            && !self.manual_scroll.get()
++            && self.past_scroll_positions.borrow().len() == entry_depth
++        {
++            self.window.scroll(cx, x, y, ScrollBehavior::Instant);
++        }
++
+         // Step 16.3
+         if hash_changed {
+             let event = HashChangeEvent::new(
+@@ -239,6 +294,7 @@ impl History {
+         // Step 8
+         let state_id = match push_or_replace {
+             PushOrReplace::Push => {
++                self.push_scroll_position(cx);
+                 let state_id = HistoryStateId::new();
+                 self.state_id.set(Some(state_id));
+                 let msg = ScriptToConstellationMessage::PushHistoryState(state_id, new_url.clone());
+@@ -339,6 +395,27 @@ impl History {
+ }
+ 
+ impl HistoryMethods<crate::DomTypeHolder> for History {
++    /// <https://html.spec.whatwg.org/multipage/#dom-history-scroll-restoration>
++    fn GetScrollRestoration(&self) -> Fallible<ScrollRestoration> {
++        if !self.window.Document().is_fully_active() {
++            return Err(Error::Security(Some("Document is not fully active".into())));
++        }
++        Ok(if self.manual_scroll.get() {
++            ScrollRestoration::Manual
++        } else {
++            ScrollRestoration::Auto
++        })
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-history-scroll-restoration>
++    fn SetScrollRestoration(&self, mode: ScrollRestoration) -> ErrorResult {
++        if !self.window.Document().is_fully_active() {
++            return Err(Error::Security(Some("Document is not fully active".into())));
++        }
++        self.manual_scroll.set(mode == ScrollRestoration::Manual);
++        Ok(())
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-history-state>
+     fn GetState(&self, _cx: &mut JSContext, mut retval: MutableHandleValue) -> Fallible<()> {
+         if !self.window.Document().is_fully_active() {
+diff --git a/components/script_bindings/webidls/History.webidl b/components/script_bindings/webidls/History.webidl
+index b54ec9872..9235836bb 100644
+--- a/components/script_bindings/webidls/History.webidl
++++ b/components/script_bindings/webidls/History.webidl
+@@ -2,15 +2,15 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-// enum ScrollRestoration { "auto", "manual" };
++enum ScrollRestoration { "auto", "manual" };
+ 
+ // https://html.spec.whatwg.org/multipage/#the-history-interface
+ [Exposed=(Window,Worker)]
+ interface History {
+   [Throws]
+   readonly attribute unsigned long length;
+-  // [Throws]
+-  // attribute ScrollRestoration scrollRestoration;
++  [Throws]
++  attribute ScrollRestoration scrollRestoration;
+   [Throws]
+   readonly attribute any state;
+   [Throws]
+diff --git a/components/script/event_loop/script_thread.rs b/components/script/event_loop/script_thread.rs
+index 44510a5ee..324638aa7 100644
+--- a/components/script/event_loop/script_thread.rs
++++ b/components/script/event_loop/script_thread.rs
+@@ -1874,9 +1874,18 @@ impl ScriptThread {
+                 new_pipeline_id,
+                 reason,
+             ),
+-            ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url) => {
+-                self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url)
+-            },
++            ScriptThreadMessage::UpdateHistoryState(
++                pipeline_id,
++                history_state_id,
++                url,
++                traversal,
++            ) => self.handle_update_history_state_msg(
++                cx,
++                pipeline_id,
++                history_state_id,
++                url,
++                traversal,
++            ),
+             ScriptThreadMessage::RemoveHistoryStates(pipeline_id, history_states) => {
+                 self.handle_remove_history_states(cx, pipeline_id, history_states)
+             },
+@@ -3199,11 +3208,14 @@ impl ScriptThread {
+         pipeline_id: PipelineId,
+         history_state_id: Option<HistoryStateId>,
+         url: ServoUrl,
++        traversal: TraversalDirection,
+     ) {
+         let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
+             return warn!("update history state after pipeline {pipeline_id} closed.",);
+         };
+-        window.History(cx).activate_state(cx, history_state_id, url);
++        window
++            .History(cx)
++            .activate_state(cx, history_state_id, url, traversal);
+     }
+ 
+     fn handle_remove_history_states(
+diff --git a/components/script/navigation.rs b/components/script/navigation.rs
+index ce82fc9cb..aed6e1f1a 100644
+--- a/components/script/navigation.rs
++++ b/components/script/navigation.rs
+@@ -349,6 +349,9 @@ fn navigate_to_fragment(
+     // Step 9. Let scriptHistoryIndex be history's index.
+     // Step 10. Let scriptHistoryLength be history's length.
+     // Step 11. If historyHandling is "push", then:
++    if history_handling != NavigationHistoryBehavior::Replace {
++        doc.history(cx).push_scroll_position(cx);
++    }
+     // Step 13. Set navigable's active session history entry to historyEntry.
+     window.send_to_constellation(ScriptToConstellationMessage::NavigatedToFragment(
+         url.clone(),
+diff --git a/components/shared/script/lib.rs b/components/shared/script/lib.rs
+index d847c2b20..1bd75d5e9 100644
+--- a/components/shared/script/lib.rs
++++ b/components/shared/script/lib.rs
+@@ -51,7 +51,7 @@ use servo_config::prefs::PrefValue;
+ use servo_constellation_traits::{
+     KeyboardScroll, LoadData, NavigationHistoryBehavior, PaintMetricEvent, RemoteFocusOperation,
+     ScriptToConstellationSender, ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData,
+-    TargetSnapshotParams, WindowSizeType,
++    TargetSnapshotParams, TraversalDirection, WindowSizeType,
+ };
+ use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
+ use storage_traits::StorageThreads;
+@@ -246,8 +246,13 @@ pub enum ScriptThreadMessage {
+         PipelineId,
+         UpdatePipelineIdReason,
+     ),
+-    /// Updates the history state and url of a given pipeline.
+-    UpdateHistoryState(PipelineId, Option<HistoryStateId>, ServoUrl),
++    /// Updates state and URL with the traversal relative to this pipeline alone.
++    UpdateHistoryState(
++        PipelineId,
++        Option<HistoryStateId>,
++        ServoUrl,
++        TraversalDirection,
++    ),
+     /// Removes inaccesible history states.
+     RemoveHistoryStates(PipelineId, Vec<HistoryStateId>),
+     /// Focus a `Document` as part of the focusing steps which focuses all parent `Document`s of a
