@@ -7,6 +7,8 @@ set -e
 out=$(mktemp -d)
 c++ -fPIC -std=c++17 tests/engine_gesture.cpp $(pkg-config --cflags --libs Qt6Widgets) -o "$out/gesture"
 QT_QPA_PLATFORM=offscreen "$out/gesture"
+c++ -fPIC -std=c++17 tests/engine_navigation.cpp $(pkg-config --cflags --libs Qt6Widgets) -o "$out/navigation"
+QT_QPA_PLATFORM=offscreen timeout 15 "$out/navigation"
 cargo fmt --check
 cargo test --locked
 cargo build --release --locked

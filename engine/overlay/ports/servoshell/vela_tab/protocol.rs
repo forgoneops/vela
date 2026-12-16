@@ -29,10 +29,10 @@ pub(crate) enum KeyInput {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum HostCommand {
-    Load(String),
-    Back,
-    Forward,
-    Reload,
+    Load(String, Option<i64>),
+    Back(Option<i64>),
+    Forward(Option<i64>),
+    Reload(Option<i64>),
     Close,
     Resize { width: u32, height: u32 },
     Click { x: f32, y: f32 },
@@ -59,17 +59,27 @@ pub(crate) fn parse_command_line(line: &str) -> Result<Option<HostCommand>, Stri
         .and_then(Value::as_str)
         .ok_or_else(|| "command missing string field 'cmd'".to_owned())?;
 
+    let nav_id = match object.get("nav_id") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| "invalid navigation id".to_owned())?,
+        ),
+    };
+
     match cmd {
         "load" => {
             let url = object
                 .get("url")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "load command missing string field 'url'".to_owned())?;
-            Ok(Some(HostCommand::Load(url.to_owned())))
+            Ok(Some(HostCommand::Load(url.to_owned(), nav_id)))
         },
-        "back" => Ok(Some(HostCommand::Back)),
-        "forward" => Ok(Some(HostCommand::Forward)),
-        "reload" => Ok(Some(HostCommand::Reload)),
+        "back" => Ok(Some(HostCommand::Back(nav_id))),
+        "forward" => Ok(Some(HostCommand::Forward(nav_id))),
+        "reload" => Ok(Some(HostCommand::Reload(nav_id))),
         "close" => Ok(Some(HostCommand::Close)),
         "resize" => {
             let width = parse_dimension(object.get("width"), "width")?;
@@ -245,17 +255,28 @@ impl ProtocolWriter {
         Self
     }
 
-    pub(crate) fn emit_state(&self, url: &str, title: &str) {
+    pub(crate) fn emit_history(&self, id: i64, back: bool, forward: bool) {
+        self.write_json(&json!({
+            "event": "history",
+            "nav_id": id,
+            "can_go_back": back,
+            "can_go_forward": forward,
+        }));
+    }
+
+    pub(crate) fn emit_state(&self, nav_id: Option<i64>, url: &str, title: &str) {
         self.write_json(&json!({
             "event": "state",
+            "nav_id": nav_id,
             "url": url,
             "title": title,
         }));
     }
 
-    pub(crate) fn emit_frame(&self, png_base64: &str) {
+    pub(crate) fn emit_frame(&self, nav_id: Option<i64>, png_base64: &str) {
         self.write_json(&json!({
             "event": "frame",
+            "nav_id": nav_id,
             "png": png_base64,
         }));
     }
@@ -284,23 +305,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn navigation_ids_are_positive_integers() {
+        assert_eq!(
+            parse_command_line(r#"{"cmd":"reload","nav_id":7}"#).unwrap(),
+            Some(HostCommand::Reload(Some(7)))
+        );
+        assert!(parse_command_line(r#"{"cmd":"back","nav_id":0}"#).is_err());
+        assert!(parse_command_line(r#"{"cmd":"forward","nav_id":"7"}"#).is_err());
+    }
+
+    #[test]
     fn parses_all_host_commands() {
         assert_eq!(parse_command_line("   ").unwrap(), None);
         assert_eq!(
             parse_command_line(r#"{"cmd":"load","url":"http://127.0.0.1:8080/a"}"#).unwrap(),
-            Some(HostCommand::Load("http://127.0.0.1:8080/a".to_owned()))
+            Some(HostCommand::Load("http://127.0.0.1:8080/a".to_owned(), None))
         );
         assert_eq!(
             parse_command_line(r#"{"cmd":"back"}"#).unwrap(),
-            Some(HostCommand::Back)
+            Some(HostCommand::Back(None))
         );
         assert_eq!(
             parse_command_line(r#"{"cmd":"forward"}"#).unwrap(),
-            Some(HostCommand::Forward)
+            Some(HostCommand::Forward(None))
         );
         assert_eq!(
             parse_command_line(r#"{"cmd":"reload"}"#).unwrap(),
-            Some(HostCommand::Reload)
+            Some(HostCommand::Reload(None))
         );
         assert_eq!(
             parse_command_line(r#"{"cmd":"close"}"#).unwrap(),

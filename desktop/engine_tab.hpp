@@ -9,6 +9,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QProcess>
+#include <QQueue>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QTimer>
@@ -218,7 +219,10 @@ public:
     update();
   }
 
-  void cancelGesture() { gesture_ = Gesture::Idle; }
+  void historyUnchanged() {
+    gesture_ = Gesture::Idle;
+    awaitingFrame_ = frame_.isNull();
+  }
 
   void beginNavigation() {
     gesture_ = Gesture::Idle;
@@ -399,6 +403,11 @@ class EngineTab final : public QWidget {
   QString errorMessage_;
   QUrl initialUrl_;
   bool loadSent_ = false;
+  qint64 nextId_ = 0;
+  qint64 displayedId_ = 0;
+  QQueue<QJsonObject> navigations_;
+  QTimer *navigationDeadline_ = nullptr;
+  bool navigationTimedOut_ = false;
   bool processActive_ = false;
   bool closing_ = false;
   int lastSentWidth_ = kInitialViewportWidth;
@@ -450,12 +459,42 @@ class EngineTab final : public QWidget {
     }
   }
 
-  void cancelPageInput(bool waitForFrame = true) {
-    if (waitForFrame)
-      canvas_->beginNavigation();
-    else
-      canvas_->cancelGesture();
+  void cancelPageInput() {
+    canvas_->beginNavigation();
     clearPendingWheel();
+  }
+
+  qint64 expectedId() const {
+    return navigations_.isEmpty() ? displayedId_
+                                  : navigations_.head().value("nav_id").toInteger();
+  }
+
+  void enqueueNavigation(QJsonObject command) {
+    if (navigations_.size() >= 8) {
+      showError("Too many pending navigation requests");
+      return;
+    }
+    command.insert("nav_id", ++nextId_);
+    navigations_.enqueue(command);
+    if (navigations_.size() == 1)
+      startNavigation();
+  }
+
+  void startNavigation() {
+    cancelPageInput();
+    const auto command = navigations_.head();
+    if (command.contains("url"))
+      currentUrl_ = command.value("url").toString();
+    navigationDeadline_->start();
+    loadSent_ = sendCommand(command);
+    notifyStateChanged();
+  }
+
+  void finishNavigation() {
+    navigationDeadline_->stop();
+    navigations_.dequeue();
+    if (!navigations_.isEmpty())
+      startNavigation();
   }
 
   bool sendCommand(const QJsonObject &cmd) {
@@ -472,7 +511,7 @@ class EngineTab final : public QWidget {
   }
 
   bool sendInputCommand(const QJsonObject &cmd) {
-    if (!processActive_ || !loadSent_ || closing_ || !proc_ ||
+    if (!navigations_.isEmpty() || !processActive_ || !loadSent_ || closing_ || !proc_ ||
         proc_->state() != QProcess::Running)
       return false;
     if (proc_->bytesToWrite() >= kMaxPendingWriteBytes)
@@ -507,7 +546,7 @@ class EngineTab final : public QWidget {
   }
 
   void handleWheel(int x, int y, int dx, int dy) {
-    if (!processActive_ || !loadSent_ || closing_)
+    if (!navigations_.isEmpty() || !processActive_ || !loadSent_ || closing_)
       return;
     if (wheelTimer_ && !wheelTimer_->isActive() && !hasPendingWheel_) {
       if (sendInputCommand(QJsonObject{
@@ -607,6 +646,22 @@ class EngineTab final : public QWidget {
     }
     const QJsonObject obj = doc.object();
     const QString ev = obj.value("event").toString();
+    if (ev == "state" || ev == "frame" || ev == "history") {
+      if (!processActive_ || expectedId() == 0 ||
+          obj.value("nav_id").toInteger(-1) != expectedId())
+        return;
+    }
+    if (ev == "history") {
+      if (navigations_.isEmpty())
+        return;
+      const auto cmd = navigations_.head().value("cmd").toString();
+      if ((cmd == "back" && obj.value("can_go_back") == QJsonValue(false)) ||
+          (cmd == "forward" && obj.value("can_go_forward") == QJsonValue(false))) {
+        canvas_->historyUnchanged();
+        finishNavigation();
+      }
+      return;
+    }
     if (ev == "state") {
       const QString nextUrl = obj.value("url").toString().left(4096);
       const QString nextTitle = obj.value("title").toString().left(512);
@@ -632,7 +687,14 @@ class EngineTab final : public QWidget {
         showError("Vela Engine failed to decode PNG frame");
         return;
       }
-      canvas_->setFrame(QPixmap::fromImage(img));
+      const auto pixmap = QPixmap::fromImage(img);
+      if (pixmap.isNull())
+        return;
+      canvas_->setFrame(pixmap);
+      if (!navigations_.isEmpty()) {
+        displayedId_ = expectedId();
+        finishNavigation();
+      }
       if (processActive_)
         clearError();
       return;
@@ -808,6 +870,19 @@ public:
     };
     root->addWidget(canvas_, 1);
 
+    // A missing destination frame must never unlock the previous document.
+    navigationDeadline_ = new QTimer(this);
+    navigationDeadline_->setObjectName("velaNavigationDeadline");
+    navigationDeadline_->setSingleShot(true);
+    navigationDeadline_->setInterval(30000);
+    QObject::connect(navigationDeadline_, &QTimer::timeout, this, [this] {
+      if (closing_ || !processActive_ || navigations_.isEmpty())
+        return;
+      navigationTimedOut_ = true;
+      processActive_ = false;
+      proc_->kill();
+    });
+
     resizeTimer_ = new QTimer(this);
     resizeTimer_->setSingleShot(true);
     QObject::connect(resizeTimer_, &QTimer::timeout, this,
@@ -849,10 +924,11 @@ public:
       if (closing_)
         return;
       processActive_ = true;
-      loadSent_ = sendCommand(
-          QJsonObject{{"cmd", "load"},
-                      {"url", initialUrl_.toString(QUrl::FullyEncoded)}});
-      notifyStateChanged();
+      navigationTimedOut_ = false;
+      navigations_.clear();
+      displayedId_ = 0;
+      enqueueNavigation({{"cmd", "load"},
+                         {"url", initialUrl_.toString(QUrl::FullyEncoded)}});
       if (loadSent_ && resizeTimer_)
         resizeTimer_->start(80);
     });
@@ -879,6 +955,11 @@ public:
           clearPendingWheel();
           canvas_->clearFrame();
           restartButton_->show();
+          navigationDeadline_->stop();
+          if (navigationTimedOut_) {
+            showError("Vela Engine navigation timed out. Check the page and helper version.");
+            return;
+          }
           showError(
               QString("Vela Engine process %1 (code %2)")
                   .arg(exitStatus == QProcess::CrashExit ? "crashed" : "exited")
@@ -899,35 +980,23 @@ public:
       showError("Vela Engine is not running; cannot navigate");
       return;
     }
-    cancelPageInput();
     clearError();
-    currentUrl_ = target.toString(QUrl::FullyEncoded);
-    loadSent_ =
-        sendCommand(QJsonObject{{"cmd", "load"}, {"url", currentUrl_}});
-    notifyStateChanged();
+    enqueueNavigation({{"cmd", "load"}, {"url", target.toString(QUrl::FullyEncoded)}});
   }
 
   void goBack() {
-    if (processActive_ && loadSent_ && !closing_) {
-      // History traversal can be a no-op; wait only on a URL change.
-      cancelPageInput(false);
-      sendCommand(QJsonObject{{"cmd", "back"}});
-    }
+    if (processActive_ && loadSent_ && !closing_)
+      enqueueNavigation({{"cmd", "back"}});
   }
 
   void goForward() {
-    if (processActive_ && loadSent_ && !closing_) {
-      // History traversal can be a no-op; wait only on a URL change.
-      cancelPageInput(false);
-      sendCommand(QJsonObject{{"cmd", "forward"}});
-    }
+    if (processActive_ && loadSent_ && !closing_)
+      enqueueNavigation({{"cmd", "forward"}});
   }
 
   void reload() {
-    if (processActive_ && loadSent_ && !closing_) {
-      cancelPageInput();
-      sendCommand(QJsonObject{{"cmd", "reload"}});
-    }
+    if (processActive_ && loadSent_ && !closing_)
+      enqueueNavigation({{"cmd", "reload"}});
   }
 
   void closeEngine() {

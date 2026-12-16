@@ -102,7 +102,21 @@ impl ServoDelegate for VelaTabServoDelegate {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Barrier {
+    Load,
+    History(usize),
+    Ready,
+    Capturing,
+}
+
 struct VelaTabState {
+    displayed: Cell<Option<i64>>,
+    pending: Cell<Option<(i64, Barrier)>>,
+    history_index: Cell<usize>,
+    awaiting_history: Cell<bool>,
+    traversal: RefCell<Option<servo::TraversalId>>,
+    capture: Rc<RefCell<Option<Result<RgbaImage, String>>>>,
     rendering_context: Rc<SoftwareRenderingContext>,
     writer: ProtocolWriter,
     needs_repaint: Cell<bool>,
@@ -114,12 +128,62 @@ struct VelaTabState {
 impl VelaTabState {
     fn new(rendering_context: Rc<SoftwareRenderingContext>, writer: ProtocolWriter) -> Self {
         Self {
+            displayed: Cell::new(None),
+            pending: Cell::new(None),
+            history_index: Cell::new(0),
+            awaiting_history: Cell::new(false),
+            traversal: RefCell::new(None),
+            capture: Rc::default(),
             rendering_context,
             writer,
             needs_repaint: Cell::new(false),
             closed: Cell::new(false),
             current_url: RefCell::new(String::new()),
             last_emitted_state: RefCell::new(None),
+        }
+    }
+
+    fn begin(&self, id: Option<i64>, barrier: Barrier) {
+        self.pending.set(id.map(|id| (id, barrier)));
+    }
+
+    fn advance(&self, event: Barrier) {
+        if let Some((id, waiting)) = self.pending.get()
+            && waiting == event
+        {
+            self.pending.set(Some((id, Barrier::Ready)));
+        }
+    }
+
+    // History restoration can skip load events. Once Servo confirms the target
+    // index (or completes a load/reload), fence the compositor's display lists.
+    fn poll_navigation(&self, active: &WebView) {
+        match self.pending.get() {
+            Some((id, Barrier::Ready))
+                if !self.awaiting_history.get() &&
+                    self.traversal.borrow().is_none() &&
+                    active.url().as_ref().is_some_and(is_loopback_url) =>
+            {
+                self.pending.set(Some((id, Barrier::Capturing)));
+                let capture = self.capture.clone();
+                active.take_screenshot(None, move |result| {
+                    *capture.borrow_mut() = Some(result.map_err(|err| format!("{err:?}")));
+                });
+            },
+            Some((id, Barrier::Capturing)) => {
+                if let Some(result) = self.capture.borrow_mut().take() {
+                    match result.and_then(encode_png_base64) {
+                        Ok(png) => {
+                            self.displayed.set(Some(id));
+                            self.pending.set(None);
+                            self.emit_state_from_webview(active, true);
+                            self.writer.emit_frame(Some(id), &png);
+                        },
+                        Err(err) => self.writer.emit_error(&format!("navigation capture: {err}")),
+                    }
+                }
+            },
+            _ => {},
         }
     }
 
@@ -140,6 +204,9 @@ impl VelaTabState {
     }
 
     fn emit_state_from_webview(&self, webview: &WebView, force: bool) {
+        if self.pending.get().is_some() {
+            return;
+        }
         let url = webview
             .url()
             .map(|u| u.to_string())
@@ -156,7 +223,7 @@ impl VelaTabState {
 
         if should_emit {
             *self.last_emitted_state.borrow_mut() = Some((url.clone(), title.clone()));
-            self.writer.emit_state(&url, &title);
+            self.writer.emit_state(self.displayed.get(), &url, &title);
         }
     }
 }
@@ -181,11 +248,24 @@ impl WebViewDelegate for VelaTabState {
         self.emit_state_from_webview(&webview, false);
     }
 
-    fn notify_history_changed(&self, webview: WebView, _entries: Vec<Url>, _current: usize) {
+    fn notify_traversal_complete(&self, _: WebView, id: servo::TraversalId) {
+        let mut pending = self.traversal.borrow_mut();
+        if pending.as_ref() == Some(&id) {
+            *pending = None;
+        }
+    }
+
+    fn notify_history_changed(&self, webview: WebView, _entries: Vec<Url>, current: usize) {
+        self.awaiting_history.set(false);
+        self.history_index.set(current);
+        self.advance(Barrier::History(current));
         self.emit_state_from_webview(&webview, false);
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if matches!(status, LoadStatus::Complete) {
+            self.advance(Barrier::Load);
+        }
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.emit_state_from_webview(&webview, true);
             self.request_repaint();
@@ -374,6 +454,7 @@ fn paint_and_emit_frame(
     webview: &WebView,
     rendering_context: &SoftwareRenderingContext,
     writer: &ProtocolWriter,
+    state: &VelaTabState,
 ) {
     if let Err(err) = rendering_context.make_current() {
         writer.emit_error(&format!("failed to make rendering context current: {err:?}"));
@@ -381,6 +462,11 @@ fn paint_and_emit_frame(
     }
 
     webview.paint();
+    // Painting drives Servo's screenshot callback even while output is gated.
+    if state.pending.get().is_some() {
+        rendering_context.present();
+        return;
+    }
 
     let size = rendering_context.size();
     if size.width == 0 || size.height == 0 {
@@ -401,7 +487,7 @@ fn paint_and_emit_frame(
     };
 
     match encode_png_base64(image) {
-        Ok(png_b64) => writer.emit_frame(&png_b64),
+        Ok(png_b64) => writer.emit_frame(state.displayed.get(), &png_b64),
         Err(err) => writer.emit_error(&format!("failed to encode PNG frame: {err}")),
     }
 }
@@ -462,8 +548,17 @@ fn main() {
                     HostCommand::Close => {
                         break 'main_loop;
                     },
-                    HostCommand::Load(raw_url) => match parse_loopback_url(&raw_url) {
+                    HostCommand::Load(..) |
+                    HostCommand::Back(_) |
+                    HostCommand::Forward(_) |
+                    HostCommand::Reload(_)
+                        if state.pending.get().is_some() => {
+                            writer.emit_error("navigation already pending");
+                        },
+                    HostCommand::Load(raw_url, id) => match parse_loopback_url(&raw_url) {
                         Ok(url) => {
+                            state.begin(id, Barrier::Load);
+                            state.awaiting_history.set(id.is_some());
                             state.set_pending_url(&url);
                             if let Some(active) = webview.as_ref() {
                                 active.load(url);
@@ -483,26 +578,29 @@ fn main() {
                             writer.emit_error(&err);
                         },
                     },
-                    HostCommand::Back => {
+                    HostCommand::Back(id) | HostCommand::Forward(id) => {
                         if let Some(active) = webview.as_ref() {
-                            if active.can_go_back() {
-                                active.go_back(1);
+                            let back = active.can_go_back();
+                            let forward = active.can_go_forward();
+                            let index = state.history_index.get();
+                            if matches!(cmd, HostCommand::Back(_)) && back {
+                                state.begin(id, Barrier::History(index - 1));
+                                let traversal = active.go_back(1);
+                                *state.traversal.borrow_mut() = id.map(|_| traversal);
+                            } else if matches!(cmd, HostCommand::Forward(_)) && forward {
+                                state.begin(id, Barrier::History(index + 1));
+                                let traversal = active.go_forward(1);
+                                *state.traversal.borrow_mut() = id.map(|_| traversal);
+                            } else if let Some(id) = id {
+                                writer.emit_history(id, back, forward);
                             }
                         } else {
-                            writer.emit_error("cannot go back before loading a page");
+                            writer.emit_error("cannot traverse history before loading a page");
                         }
                     },
-                    HostCommand::Forward => {
+                    HostCommand::Reload(id) => {
                         if let Some(active) = webview.as_ref() {
-                            if active.can_go_forward() {
-                                active.go_forward(1);
-                            }
-                        } else {
-                            writer.emit_error("cannot go forward before loading a page");
-                        }
-                    },
-                    HostCommand::Reload => {
-                        if let Some(active) = webview.as_ref() {
+                            state.begin(id, Barrier::Load);
                             active.reload();
                         } else {
                             writer.emit_error("cannot reload before loading a page");
@@ -603,7 +701,10 @@ fn main() {
         if state.take_needs_repaint()
             && let Some(active) = webview.as_ref()
         {
-            paint_and_emit_frame(active, &rendering_context, &writer);
+            paint_and_emit_frame(active, &rendering_context, &writer, &state);
+        }
+        if let Some(active) = webview.as_ref() {
+            state.poll_navigation(active);
         }
 
         if state.is_closed() {
