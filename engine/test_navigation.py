@@ -25,6 +25,16 @@ PAGES = {
     "/a": b'<!doctype html><body style="background:red">'
           b'<a href="/b" style="position:fixed;inset:0">Open B</a>',
     "/b": b'<!doctype html><body style="background:blue">',
+    "/link204": b'<!doctype html><body style="background:red">'
+                b'<a href="/204" style="position:fixed;inset:0">No Content</a>',
+    "/link205": b'<!doctype html><body style="background:red">'
+                b'<a href="/205" style="position:fixed;inset:0">Reset Content</a>',
+    "/parent": b"""<!doctype html><body onload="document.body.style.background='red'">"""
+               b'<iframe src="/child" width="200" height="200"></iframe>',
+    "/child": b'<!doctype html><a href="/next" style="position:fixed;inset:0">Next</a>',
+    "/next": b'<!doctype html><script>parent.document.body.style.background="blue"</script>',
+    "/reload": b'<!doctype html><body style="background:red">'
+               b'<button style="width:180px;height:180px" onclick="location.reload()">Reload</button>',
 }
 
 
@@ -40,10 +50,20 @@ class Pages(BaseHTTPRequestHandler):
 
     def do_GET(self):
         assert isinstance(self.server, FixtureServer)
+        if self.path in ("/204", "/205"):
+            self.send_response(int(self.path[1:]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.server.requested.set()
+            return
         if self.path not in PAGES:
             self.send_error(404)
             return
         body = PAGES[self.path]
+        if self.path == "/reload":
+            if self.server.requested.is_set():
+                body = PAGES["/b"]
+            self.server.requested.set()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
@@ -126,12 +146,16 @@ class Navigation(unittest.TestCase):
                 self.fail(event["message"])
             yield event
 
-    def check_pixels(self, event, color, context, size=None):
+    def frame_center(self, event):
         raw = base64.b64decode(event["png"], validate=True)
         with Image.open(io.BytesIO(raw), formats=["PNG"]) as image:
-            if size:
-                self.assertEqual(image.size, size, context)
             pixel = image.convert("RGBA").getpixel((image.width // 2, image.height // 2))
+            return image.size, pixel
+
+    def check_pixels(self, event, color, context, size=None):
+        actual_size, pixel = self.frame_center(event)
+        if size:
+            self.assertEqual(actual_size, size, context)
         if color == BLUE and pixel[:3] == RED:
             self.fail(f"{context}: stale red A pixels on B, nav_id={event['nav_id']}")
         self.assertEqual(pixel, (*color, 255), context)
@@ -156,6 +180,62 @@ class Navigation(unittest.TestCase):
     def resize_during_request(self):
         self.assertTrue(self.server.requested.wait(TIMEOUT), "B was never requested")
         self.send("resize", width=RESIZED[0], height=RESIZED[1])
+
+    def check_no_content_link(self, status):
+        path = f"/link{status}"
+        self.send("load", nav_id=2, url=self.origin + path)
+        self.expect_navigation(2, path, RED)
+        self.send("click", x=100, y=100)
+        self.assertTrue(self.server.requested.wait(TIMEOUT), f"no HTTP {status} response")
+        self.send("resize", width=RESIZED[0], height=RESIZED[1])
+        for event in self.events_until(time.monotonic() + TIMEOUT):
+            if event["event"] == "frame" and event["nav_id"] == 2:
+                size, pixel = self.frame_center(event)
+                if size == RESIZED:
+                    self.assertEqual(pixel, (*RED, 255))
+                    return
+        self.fail(f"previous page did not repaint after HTTP {status}")
+
+    def test_link_204(self):
+        self.check_no_content_link(204)
+
+    def test_link_205(self):
+        self.check_no_content_link(205)
+
+    def expect_parent_color(self, color, context):
+        for event in self.events_until(time.monotonic() + TIMEOUT):
+            if event["event"] == "frame" and event["nav_id"] == 2:
+                if self.frame_center(event)[1] == (*color, 255):
+                    return
+        self.fail(context)
+
+    def test_iframe_link_after_parent_load(self):
+        self.send("load", nav_id=2, url=self.origin + "/parent")
+        # Only the parent's load handler paints red. The child occupies the
+        # upper left corner, so the center always samples the parent.
+        self.expect_parent_color(RED, "parent load handler did not paint red")
+        self.send("click", x=100, y=100)
+        self.expect_parent_color(BLUE, "parent did not repaint blue after iframe link navigation")
+
+    def test_same_url_script_reload(self):
+        self.send("load", nav_id=2, url=self.origin + "/reload")
+        self.expect_navigation(2, "/reload", RED)
+        self.send("click", x=100, y=100)
+        notified = False
+        for event in self.events_until(time.monotonic() + TIMEOUT):
+            if event["event"] == "navigation":
+                self.assertEqual(event["nav_id"], 2)
+                notified = True
+            elif event["event"] == "frame":
+                # Queued red repaints still belong to the displayed page.
+                _, pixel = self.frame_center(event)
+                if pixel == (*RED, 255):
+                    continue
+                self.assertTrue(notified, "replacement frame preceded navigation event")
+                self.assertEqual(event["nav_id"], 2)
+                self.assertEqual(pixel, (*BLUE, 255), "first replacement frame after JS reload")
+                return
+        self.fail("no replacement frame after JS reload")
 
     def test_host_navigation(self):
         self.send("load", nav_id=2, url=self.origin + "/b")

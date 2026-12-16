@@ -112,6 +112,7 @@ enum Barrier {
 
 struct VelaTabState {
     displayed: Cell<Option<i64>>,
+    requested: RefCell<Option<Url>>,
     started: Cell<Instant>,
     pending: Cell<Option<(i64, Barrier)>>,
     history_index: Cell<usize>,
@@ -130,6 +131,7 @@ impl VelaTabState {
     fn new(rendering_context: Rc<SoftwareRenderingContext>, writer: ProtocolWriter) -> Self {
         Self {
             displayed: Cell::new(None),
+            requested: RefCell::new(None),
             started: Cell::new(Instant::now()),
             pending: Cell::new(None),
             history_index: Cell::new(0),
@@ -146,8 +148,16 @@ impl VelaTabState {
     }
 
     fn begin(&self, id: Option<i64>, barrier: Barrier) {
+        self.requested.borrow_mut().take();
         self.started.set(Instant::now());
         self.pending.set(id.map(|id| (id, barrier)));
+    }
+
+    fn document_started(&self) {
+        if self.pending.get().is_none() && let Some(id) = self.displayed.get() {
+            self.writer.emit_navigation(id);
+            self.begin(Some(id), Barrier::Load);
+        }
     }
 
     fn advance(&self, event: Barrier) {
@@ -246,6 +256,12 @@ impl WebViewDelegate for VelaTabState {
     }
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
+        // The committed URL can arrive before Started. A request alone is
+        // insufficient: a subframe or HTTP 204/205 may never replace the page.
+        let matches_request = self.requested.borrow().as_ref() == Some(&url);
+        if matches_request && *self.current_url.borrow() != url.as_str() {
+            self.document_started();
+        }
         *self.current_url.borrow_mut() = url.to_string();
         self.emit_state_from_webview(&webview, false);
     }
@@ -269,6 +285,9 @@ impl WebViewDelegate for VelaTabState {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if matches!(status, LoadStatus::Started | LoadStatus::HeadParsed) {
+            self.document_started();
+        }
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.advance(Barrier::Load);
             self.emit_state_from_webview(&webview, true);
@@ -296,18 +315,18 @@ impl WebViewDelegate for VelaTabState {
 
     fn request_navigation(&self, webview: WebView, navigation_request: NavigationRequest) {
         if is_loopback_url(&navigation_request.url) {
-            // Servo can publish the new URL before Started, while the previous
-            // document still reports Complete. Fence at the request instead.
+            // This delegate also receives iframe requests. Record a candidate
+            // only; wait for top-level history or load confirmation.
             // Fragment jumps within a document need not fire a load event.
             if self.pending.get().is_none()
-                && let Some(id) = self.displayed.get()
+                && self.displayed.get().is_some()
                 && webview.url().is_some_and(|old| {
                     let target = &navigation_request.url;
                     target.fragment().is_none()
                         || old.as_str().split('#').next() != target.as_str().split('#').next()
                 })
             {
-                self.begin(Some(id), Barrier::Load);
+                *self.requested.borrow_mut() = Some(navigation_request.url.clone());
             }
             navigation_request.allow();
         } else {
@@ -551,10 +570,11 @@ fn main() {
     let state = Rc::new(VelaTabState::new(rendering_context.clone(), writer.clone()));
     let mut webview: Option<WebView> = None;
     let mut deferred = None;
+    let history_probe = Rc::new(Cell::new(false));
 
     'main_loop: loop {
         // Keep pumping Servo even during a continuous stream of input.
-        let resume = if state.pending.get().is_none() {
+        let resume = if state.pending.get().is_none() && !history_probe.get() {
             deferred.take()
         } else {
             if state.started.get().elapsed() >= Duration::from_secs(30) {
@@ -563,7 +583,9 @@ fn main() {
             }
             None
         };
+        let mut resuming = resume.is_some();
         for msg in resume.into_iter().chain(stdin_rx.try_iter()).take(64) {
+            let resumed = std::mem::take(&mut resuming);
             match msg {
                 StdinMessage::Error(message) => {
                     writer.emit_error(&message);
@@ -575,11 +597,23 @@ fn main() {
                     HostCommand::Close => {
                         break 'main_loop;
                     },
+                    HostCommand::Back(_) | HostCommand::Forward(_)
+                        if !resumed && state.pending.get().is_none()
+                            && state.requested.borrow().is_some() && deferred.is_none()
+                            && let Some(active) = webview.as_ref() => {
+                            // History can still refer to the outgoing document. Let Servo
+                            // settle the pending display list before querying its index.
+                            let probe = history_probe.clone();
+                            probe.set(true);
+                            state.started.set(Instant::now());
+                            active.take_screenshot(None, move |_| probe.set(false));
+                            deferred = Some(StdinMessage::Command(cmd));
+                        },
                     HostCommand::Load(..) |
                     HostCommand::Back(_) |
                     HostCommand::Forward(_) |
                     HostCommand::Reload(_)
-                        if state.pending.get().is_some() => {
+                        if state.pending.get().is_some() || history_probe.get() => {
                             // Qt sends only one outstanding navigation, but a
                             // page-initiated load can be ahead of it.
                             if deferred.is_none() {

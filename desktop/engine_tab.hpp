@@ -641,10 +641,14 @@ class EngineTab final : public QWidget {
     }
     const QJsonObject obj = doc.object();
     const QString ev = obj.value("event").toString();
-    if (ev == "state" || ev == "frame") {
+    if (ev == "state" || ev == "frame" || ev == "navigation") {
       if (!processActive_ || expectedId() == 0 ||
           obj.value("nav_id").toInteger(-1) != expectedId())
         return;
+    }
+    if (ev == "navigation") {
+      cancelPageInput();
+      return;
     }
     if (ev == "state") {
       const QString nextUrl = obj.value("url").toString().left(4096);

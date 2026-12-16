@@ -221,6 +221,14 @@ int main(int argc, char **argv) {
   check("restart frame", "");
   tap();
   check("fresh restart tap", "click");
+  press();
+  send({{"event", "navigation"}, {"nav_id", 10}});
+  send(tagged(pageB, 10));
+  check("same URL replacement", "");
+  release();
+  check("no cross-document release", "");
+  tap();
+  check("fresh replacement tap", "click");
   tab.reload();
   tab.goBack();
   tap();

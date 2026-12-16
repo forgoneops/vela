@@ -264,6 +264,10 @@ impl ProtocolWriter {
         }));
     }
 
+    pub(crate) fn emit_navigation(&self, id: i64) {
+        self.write_json(&json!({"event": "navigation", "nav_id": id}));
+    }
+
     pub(crate) fn emit_state(&self, nav_id: Option<i64>, url: &str, title: &str) {
         self.write_json(&json!({
             "event": "state",
