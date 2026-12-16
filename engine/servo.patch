@@ -453,7 +453,7 @@ index 02cec1e8a..649a99d4f 100644
      pub(crate) fn scroll_to_the_fragment(&self, cx: &mut JSContext, fragment: &str) {
          // Step 1. If document's indicated part is null, then set document's target element to null.
 diff --git a/components/script/dom/window/history.rs b/components/script/dom/window/history.rs
-index 1ab44b9e8..6a4f2d06f 100644
+index 1ab44b9e8..334a47b36 100644
 --- a/components/script/dom/window/history.rs
 +++ b/components/script/dom/window/history.rs
 @@ -12,6 +12,7 @@ use js::jsval::{JSVal, NullValue, UndefinedValue};
@@ -464,36 +464,41 @@ index 1ab44b9e8..6a4f2d06f 100644
  use script_bindings::reflector::{Reflector, reflect_dom_object};
  use servo_base::generic_channel::GenericSend;
  use servo_base::id::HistoryStateId;
-@@ -23,7 +24,7 @@ use servo_url::ServoUrl;
+@@ -21,9 +22,9 @@ use servo_constellation_traits::{
+ };
+ use servo_url::ServoUrl;
  
- use crate::dom::bindings::codegen::Bindings::HistoryBinding::HistoryMethods;
+-use crate::dom::bindings::codegen::Bindings::HistoryBinding::HistoryMethods;
++use crate::dom::bindings::codegen::Bindings::HistoryBinding::{HistoryMethods, ScrollRestoration};
  use crate::dom::bindings::codegen::Bindings::LocationBinding::Location_Binding::LocationMethods;
 -use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 +use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
  use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
  use crate::dom::bindings::inheritance::Castable;
  use crate::dom::bindings::reflector::DomGlobal;
-@@ -50,6 +51,10 @@ pub(crate) struct History {
+@@ -50,6 +51,11 @@ pub(crate) struct History {
      state: Heap<JSVal>,
      #[no_trace]
      state_id: Cell<Option<HistoryStateId>>,
++    manual_scroll: Cell<bool>,
 +    // The active entry lives in the viewport. The nearest entries are last
 +    // in each stack. An entry predating this Document may lack a snapshot.
-+    past_scroll_positions: DomRefCell<Vec<Option<(f32, f32)>>>,
-+    future_scroll_positions: DomRefCell<Vec<Option<(f32, f32)>>>,
++    past_scroll_positions: DomRefCell<Vec<Option<(f32, f32, bool)>>>,
++    future_scroll_positions: DomRefCell<Vec<Option<(f32, f32, bool)>>>,
  }
  
  impl History {
-@@ -59,6 +64,8 @@ impl History {
+@@ -59,6 +65,9 @@ impl History {
              window: Dom::from_ref(window),
              state: Heap::default(),
              state_id: Cell::new(None),
++            manual_scroll: Cell::new(false),
 +            past_scroll_positions: DomRefCell::new(Vec::new()),
 +            future_scroll_positions: DomRefCell::new(Vec::new()),
          }
      }
  
-@@ -88,6 +95,35 @@ impl History {
+@@ -88,6 +97,35 @@ impl History {
          Ok(())
      }
  
@@ -501,7 +506,7 @@ index 1ab44b9e8..6a4f2d06f 100644
 +        let offset = self.window.scroll_offset(cx);
 +        self.past_scroll_positions
 +            .borrow_mut()
-+            .push(Some((offset.x, offset.y)));
++            .push(Some((offset.x, offset.y, self.manual_scroll.get())));
 +        self.future_scroll_positions.borrow_mut().clear();
 +    }
 +
@@ -509,7 +514,7 @@ index 1ab44b9e8..6a4f2d06f 100644
 +        &self,
 +        cx: &mut JSContext,
 +        traversal: TraversalDirection,
-+    ) -> Option<(f32, f32)> {
++    ) -> Option<(f32, f32, bool)> {
 +        let offset = self.window.scroll_offset(cx);
 +        let mut past = self.past_scroll_positions.borrow_mut();
 +        let mut future = self.future_scroll_positions.borrow_mut();
@@ -518,7 +523,7 @@ index 1ab44b9e8..6a4f2d06f 100644
 +            TraversalDirection::Forward(steps) => (&mut future, &mut past, steps),
 +        };
 +        // Move skipped snapshots intact without scrolling through intermediate entries.
-+        let mut position = Some((offset.x, offset.y));
++        let mut position = Some((offset.x, offset.y, self.manual_scroll.get()));
 +        for _ in 0..steps {
 +            to.push(position);
 +            position = from.pop().flatten();
@@ -529,17 +534,19 @@ index 1ab44b9e8..6a4f2d06f 100644
      /// <https://html.spec.whatwg.org/multipage/#history-traversal>
      /// Steps 5-16
      pub(crate) fn activate_state(
-@@ -95,7 +131,9 @@ impl History {
+@@ -95,7 +133,11 @@ impl History {
          cx: &mut JSContext,
          state_id: Option<HistoryStateId>,
          url: ServoUrl,
 +        traversal: TraversalDirection,
      ) {
 +        let position = self.traverse_scroll_positions(cx, traversal);
++        self.manual_scroll.set(position.is_some_and(|(_, _, manual)| manual));
++        let entry_depth = self.past_scroll_positions.borrow().len();
          // Steps 5
          let document = self.window.Document();
          let old_url = document.url();
-@@ -105,7 +143,11 @@ impl History {
+@@ -105,7 +147,11 @@ impl History {
          let hash_changed = old_url.fragment() != url.fragment();
  
          // Step 8
@@ -552,19 +559,23 @@ index 1ab44b9e8..6a4f2d06f 100644
              document.scroll_to_the_fragment(cx, fragment);
          }
  
-@@ -161,6 +203,11 @@ impl History {
+@@ -161,6 +207,15 @@ impl History {
              );
          }
  
 +        // Step 16.2: popstate handlers can rebuild the scrollable area.
-+        if let Some((x, y)) = position {
++        // Do not scroll a replacement branch created inside the handler.
++        if let Some((x, y, _)) = position
++            && !self.manual_scroll.get()
++            && self.past_scroll_positions.borrow().len() == entry_depth
++        {
 +            self.window.scroll(cx, x, y, ScrollBehavior::Instant);
 +        }
 +
          // Step 16.3
          if hash_changed {
              let event = HashChangeEvent::new(
-@@ -239,6 +286,7 @@ impl History {
+@@ -239,6 +294,7 @@ impl History {
          // Step 8
          let state_id = match push_or_replace {
              PushOrReplace::Push => {
@@ -572,6 +583,57 @@ index 1ab44b9e8..6a4f2d06f 100644
                  let state_id = HistoryStateId::new();
                  self.state_id.set(Some(state_id));
                  let msg = ScriptToConstellationMessage::PushHistoryState(state_id, new_url.clone());
+@@ -339,6 +395,27 @@ impl History {
+ }
+ 
+ impl HistoryMethods<crate::DomTypeHolder> for History {
++    /// <https://html.spec.whatwg.org/multipage/#dom-history-scroll-restoration>
++    fn GetScrollRestoration(&self) -> Fallible<ScrollRestoration> {
++        if !self.window.Document().is_fully_active() {
++            return Err(Error::Security(Some("Document is not fully active".into())));
++        }
++        Ok(if self.manual_scroll.get() {
++            ScrollRestoration::Manual
++        } else {
++            ScrollRestoration::Auto
++        })
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-history-scroll-restoration>
++    fn SetScrollRestoration(&self, mode: ScrollRestoration) -> ErrorResult {
++        if !self.window.Document().is_fully_active() {
++            return Err(Error::Security(Some("Document is not fully active".into())));
++        }
++        self.manual_scroll.set(mode == ScrollRestoration::Manual);
++        Ok(())
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-history-state>
+     fn GetState(&self, _cx: &mut JSContext, mut retval: MutableHandleValue) -> Fallible<()> {
+         if !self.window.Document().is_fully_active() {
+diff --git a/components/script_bindings/webidls/History.webidl b/components/script_bindings/webidls/History.webidl
+index b54ec9872..9235836bb 100644
+--- a/components/script_bindings/webidls/History.webidl
++++ b/components/script_bindings/webidls/History.webidl
+@@ -2,15 +2,15 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-// enum ScrollRestoration { "auto", "manual" };
++enum ScrollRestoration { "auto", "manual" };
+ 
+ // https://html.spec.whatwg.org/multipage/#the-history-interface
+ [Exposed=(Window,Worker)]
+ interface History {
+   [Throws]
+   readonly attribute unsigned long length;
+-  // [Throws]
+-  // attribute ScrollRestoration scrollRestoration;
++  [Throws]
++  attribute ScrollRestoration scrollRestoration;
+   [Throws]
+   readonly attribute any state;
+   [Throws]
 diff --git a/components/script/event_loop/script_thread.rs b/components/script/event_loop/script_thread.rs
 index 44510a5ee..324638aa7 100644
 --- a/components/script/event_loop/script_thread.rs

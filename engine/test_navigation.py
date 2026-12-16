@@ -23,6 +23,48 @@ RED = (255, 0, 0)
 BLUE = (0, 0, 255)
 GREEN = (0, 255, 0)
 PAGES = {
+    "/branch": b'''<!doctype html><style>
+body{margin:0}section{height:100vh}a,button{position:fixed;inset:0 auto 0 0;width:180px}
+button{inset:0 auto 0 180px;background:transparent;border:0}
+</style><section style="background:red"></section><section style="background:lime"></section>
+<section id="blue" style="background:blue"></section><a href="#blue"></a>
+<button onclick="history.pushState(1, '', '/pushed');window.scrollTo(0, innerHeight)"></button>''',
+    "/nested": b'''<!doctype html><style>
+body{margin:0}section{height:100vh}button{position:fixed;inset:0;background:transparent;border:0}
+</style><section style="background:red"></section><section style="background:lime"></section>
+<section style="background:blue"></section><button onclick="advance()"></button>
+<script>
+window.onload = () => scrollTo(0, innerHeight);
+function advance(){
+  history.pushState(1, '', '/second');
+  scrollTo(0, innerHeight*2);
+  addEventListener('popstate', () => {
+    if(location.search === '?manual') history.scrollRestoration = 'manual';
+    if(location.search) history.replaceState(2, '', '/third');
+    else history.pushState(2, '', '/third');
+    scrollTo(0, 0);
+  }, {once:true});
+}
+</script>''',
+    "/mode": b'''<!doctype html><style>
+body{margin:0}section{height:100vh}button{position:fixed;inset:0;background:transparent;border:0}
+</style><section style="background:red"></section><section style="background:lime"></section>
+<section style="background:blue"></section><button onclick="advance()"></button>
+<script>
+function advance(){
+  if(history.scrollRestoration !== 'auto') return;
+  history.scrollRestoration = 'manual';
+  history.pushState(1, '', '/next');
+  if(history.scrollRestoration !== 'manual') return;
+  history.replaceState(2, '', '/next');
+  if(history.scrollRestoration !== 'manual') return;
+  history.scrollRestoration = 'auto';
+  scrollTo(0, innerHeight*2);
+}
+onpopstate = () => {
+  if(history.scrollRestoration === 'manual') scrollTo(0, innerHeight);
+};
+</script>''',
     "/rebuild": b'''<!doctype html><style>
 body{margin:0;background:red}section{height:100vh;background:lime;margin-top:100vh}
 button{position:fixed;inset:0;background:transparent;border:0}
@@ -105,10 +147,11 @@ class Pages(BaseHTTPRequestHandler):
             self.end_headers()
             self.server.requested.set()
             return
-        if self.path not in PAGES:
+        path = self.path.partition('?')[0]
+        if path not in PAGES:
             self.send_error(404)
             return
-        body = PAGES[self.path]
+        body = PAGES[path]
         if self.path == "/reload":
             if self.server.requested.is_set():
                 body = PAGES["/b"]
@@ -251,9 +294,9 @@ class Navigation(unittest.TestCase):
     def test_link_205(self):
         self.check_no_content_link(205)
 
-    def expect_parent_color(self, color, context):
+    def expect_parent_color(self, color, context, *, nav_id=2):
         for event in self.events_until(time.monotonic() + TIMEOUT):
-            if event["event"] == "frame" and event["nav_id"] == 2:
+            if event["event"] == "frame" and event["nav_id"] == nav_id:
                 if self.frame_center(event)[1] == (*color, 255):
                     return
         self.fail(context)
@@ -343,6 +386,47 @@ class Navigation(unittest.TestCase):
         self.expect_navigation(3, "/offset", GREEN)
         self.send("forward", nav_id=4)
         self.expect_navigation(4, "/offset#blue", BLUE)
+
+    def test_scroll_restoration_mode_per_entry(self):
+        self.send('load', nav_id=2, url=self.origin + '/mode')
+        self.expect_navigation(2, '/mode', RED)
+        self.send('click', x=100, y=100)
+        self.expect_parent_color(BLUE, 'missing default or inherited restoration mode')
+        self.send('back', nav_id=3)
+        self.expect_navigation(3, '/mode', GREEN)
+        self.send('forward', nav_id=4)
+        self.expect_navigation(4, '/next', BLUE)
+
+    def test_fragment_branch_after_back(self):
+        self.send('load', nav_id=2, url=self.origin + '/branch')
+        self.expect_navigation(2, '/branch', RED)
+        self.send('click', x=100, y=100)
+        self.expect_parent_color(BLUE, 'anchor did not scroll')
+        self.send('back', nav_id=3)
+        self.expect_navigation(3, '/branch', RED)
+        self.send('click', x=250, y=100)
+        self.expect_parent_color(GREEN, 'new branch did not scroll', nav_id=3)
+        self.send('back', nav_id=4)
+        self.expect_navigation(4, '/branch', RED)
+        self.send('forward', nav_id=5)
+        self.expect_navigation(5, '/pushed', GREEN)
+
+    def check_popstate_edit(self, query, expected):
+        self.send('load', nav_id=2, url=self.origin + '/nested' + query)
+        self.expect_parent_color(GREEN, 'initial offset missing')
+        self.send('click', x=100, y=100)
+        self.expect_parent_color(BLUE, 'second entry missing')
+        self.send('back', nav_id=3)
+        self.expect_navigation(3, '/third', expected)
+
+    def test_push_during_popstate(self):
+        self.check_popstate_edit('', RED)
+
+    def test_replace_during_popstate(self):
+        self.check_popstate_edit('?replace', GREEN)
+
+    def test_manual_during_popstate(self):
+        self.check_popstate_edit('?manual', RED)
 
     def test_identical_urls(self):
         self.send('load', nav_id=2, url=self.origin + '/repeat')
