@@ -179,7 +179,10 @@ impl VelaTabState {
                             self.emit_state_from_webview(active, true);
                             self.writer.emit_frame(Some(id), &png);
                         },
-                        Err(err) => self.writer.emit_error(&format!("navigation capture: {err}")),
+                        Err(err) => {
+                            self.writer.emit_error(&format!("navigation capture: {err}"));
+                            self.closed.set(true);
+                        },
                     }
                 }
             },
@@ -592,6 +595,9 @@ fn main() {
                                 let traversal = active.go_forward(1);
                                 *state.traversal.borrow_mut() = id.map(|_| traversal);
                             } else if let Some(id) = id {
+                                // The last scroll or link frame may still be in the pipe.
+                                // A no-op acknowledges history, not the current pixels.
+                                state.begin(Some(id), Barrier::Ready);
                                 writer.emit_history(id, back, forward);
                             }
                         } else {

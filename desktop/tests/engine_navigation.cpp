@@ -13,7 +13,7 @@ static QByteArray line(const QJsonObject &obj) {
 // A checkpoint drains earlier commands in FIFO order, even for a silent no-op.
 static int peer() {
   QStringList commands;
-  int id = 0, displayed = 0, sequence = 0;
+  int id = 0, sequence = 0;
   std::string input;
   while (std::getline(std::cin, input)) {
     auto obj = QJsonDocument::fromJson(QByteArray::fromStdString(input)).object();
@@ -39,12 +39,6 @@ static int peer() {
       else if (cmd != "resize")
         commands.append(cmd);
       continue;
-    }
-    if (obj.value("nav_id").toInt() == id) {
-      if (obj.value("event") == "history")
-        id = displayed;
-      if (obj.value("event") == "frame")
-        displayed = id;
     }
     std::cout << line(obj).constData() << std::flush;
   }
@@ -125,6 +119,10 @@ int main(int argc, char **argv) {
           {"can_go_back", !back}, {"can_go_forward", back}});
     check("no-op acknowledged", "");
     release();
+    tap();
+    check("no input until current pixels", "");
+    send(tagged(frame(back ? Qt::red : Qt::blue), id));
+    check("fresh frame after no-op", "");
     tap();
     check(back ? "back no-op" : "forward no-op",
           "click");
@@ -235,6 +233,7 @@ int main(int argc, char **argv) {
   tap();
   check("blocked until history response", "back");
   send({{"event", "history"}, {"nav_id", 12}, {"can_go_back", false}});
+  send(tagged(pageA, 12));
   check("queue drained", "");
   tap();
   check("fresh tap after queue", "click");

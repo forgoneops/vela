@@ -219,11 +219,6 @@ public:
     update();
   }
 
-  void historyUnchanged() {
-    gesture_ = Gesture::Idle;
-    awaitingFrame_ = frame_.isNull();
-  }
-
   void beginNavigation() {
     gesture_ = Gesture::Idle;
     awaitingFrame_ = true;
@@ -646,21 +641,10 @@ class EngineTab final : public QWidget {
     }
     const QJsonObject obj = doc.object();
     const QString ev = obj.value("event").toString();
-    if (ev == "state" || ev == "frame" || ev == "history") {
+    if (ev == "state" || ev == "frame") {
       if (!processActive_ || expectedId() == 0 ||
           obj.value("nav_id").toInteger(-1) != expectedId())
         return;
-    }
-    if (ev == "history") {
-      if (navigations_.isEmpty())
-        return;
-      const auto cmd = navigations_.head().value("cmd").toString();
-      if ((cmd == "back" && obj.value("can_go_back") == QJsonValue(false)) ||
-          (cmd == "forward" && obj.value("can_go_forward") == QJsonValue(false))) {
-        canvas_->historyUnchanged();
-        finishNavigation();
-      }
-      return;
     }
     if (ev == "state") {
       const QString nextUrl = obj.value("url").toString().left(4096);

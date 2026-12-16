@@ -14,7 +14,7 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo --config vela/frame-dev.toml
 
 The config optimizes `png` and `fdeflate` in the development build without changing the frame format. The first build may recompile dependent crates. Omit `--config vela/frame-dev.toml` to compare with the standard development build. Keep separate copies of the helpers because both commands write the same path. Compare them with the [long-page test](../docs/TESTING.md#long-page-scrolling).
 
-Build Vela Desktop from the same Vela revision. The desktop sends a `nav_id` with each load, reload and history command. Only matching frames or explicit history no-ops release the input lock. A missing response after 30 seconds stops the helper and offers manual restart, not an automatic retry. From `desktop/`, point the helper at a trusted local test page you already serve:
+Build Vela Desktop from the same Vela revision. The desktop sends a `nav_id` with each load, reload and history command. Only a matching frame releases the input lock. A history no-op also returns a fresh frame, so the tab cannot accept clicks on stale pixels. A missing response after 30 seconds stops the helper and offers manual restart, not an automatic retry. From `desktop/`, point the helper at a trusted local test page you already serve:
 
 ```sh
 VELA_ENGINE_BIN="$PWD/../../vela-engine-lab/target/debug/vela-tab" \
