@@ -47,11 +47,21 @@ int main(int argc, char **argv) {
   if (!clicks.isEmpty())
     return 10;
   send(QEvent::MouseButtonPress, start);
-  canvas.cancelGesture();  // URL changed without resizing the viewport.
+  canvas.beginNavigation();  // URL changed without resizing the viewport.
   canvas.setFrame(QPixmap(800, 500));
   send(QEvent::MouseButtonRelease, start);
   if (!clicks.isEmpty())
     return 11;
+  send(QEvent::MouseButtonPress, start);
+  send(QEvent::MouseButtonRelease, QPointF(120, -40));
+  if (!clicks.isEmpty() || deltas.last() != QPoint(0, 160))
+    return 12;
+  canvas.beginNavigation();
+  send(QEvent::MouseButtonPress, start);
+  canvas.setFrame(QPixmap(800, 500));
+  send(QEvent::MouseButtonRelease, start);
+  if (!clicks.isEmpty())
+    return 13;
   for (auto type : {QEvent::UngrabMouse, QEvent::WindowDeactivate, QEvent::Hide,
                     QEvent::TouchCancel, QEvent::FocusOut}) {
     send(QEvent::MouseButtonPress, start);

@@ -79,6 +79,7 @@ class EngineCanvas final : public QWidget {
   QPointF pressPosition_;
   enum class Gesture { Idle, Pressed, Dragging };
   Gesture gesture_ = Gesture::Idle;
+  bool awaitingFrame_ = false;
   QPoint pressViewport_;
   QPoint lastViewport_;
 
@@ -88,7 +89,14 @@ class EngineCanvas final : public QWidget {
       return;
     gesture_ = Gesture::Dragging;
     int x = 0, y = 0;
-    if (!mapToViewport(pos, x, y)) {
+    const QRect bounds = targetRect();
+    if (!bounds.isValid()) {
+      gesture_ = Gesture::Idle;
+      return;
+    }
+    const QPointF edge(qBound(double(bounds.left()), pos.x(), double(bounds.right())),
+                       qBound(double(bounds.top()), pos.y(), double(bounds.bottom())));
+    if (!mapToViewport(edge, x, y)) {
       gesture_ = Gesture::Idle;
       return;
     }
@@ -205,11 +213,17 @@ public:
   void setFrame(const QPixmap &pixmap) {
     if (frame_.size() != pixmap.size())
       gesture_ = Gesture::Idle;
+    awaitingFrame_ = false;
     frame_ = pixmap;
     update();
   }
 
   void cancelGesture() { gesture_ = Gesture::Idle; }
+
+  void beginNavigation() {
+    gesture_ = Gesture::Idle;
+    awaitingFrame_ = true;
+  }
 
   void clearFrame() {
     gesture_ = Gesture::Idle;
@@ -262,7 +276,7 @@ protected:
     }
     setFocus(Qt::MouseFocusReason);
     pressPosition_ = e->position();
-    if (!frame_.isNull() &&
+    if (!awaitingFrame_ && !frame_.isNull() &&
         mapToViewport(pressPosition_, pressViewport_.rx(), pressViewport_.ry())) {
       lastViewport_ = pressViewport_;
       gesture_ = Gesture::Pressed;
@@ -436,8 +450,11 @@ class EngineTab final : public QWidget {
     }
   }
 
-  void cancelPageInput() {
-    canvas_->cancelGesture();
+  void cancelPageInput(bool waitForFrame = true) {
+    if (waitForFrame)
+      canvas_->beginNavigation();
+    else
+      canvas_->cancelGesture();
     clearPendingWheel();
   }
 
@@ -892,14 +909,16 @@ public:
 
   void goBack() {
     if (processActive_ && loadSent_ && !closing_) {
-      cancelPageInput();
+      // History traversal can be a no-op; wait only on a URL change.
+      cancelPageInput(false);
       sendCommand(QJsonObject{{"cmd", "back"}});
     }
   }
 
   void goForward() {
     if (processActive_ && loadSent_ && !closing_) {
-      cancelPageInput();
+      // History traversal can be a no-op; wait only on a URL change.
+      cancelPageInput(false);
       sendCommand(QJsonObject{{"cmd", "forward"}});
     }
   }
