@@ -14,7 +14,7 @@ use std::io::{self, BufRead, Cursor};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, bounded};
 use dpi::PhysicalSize;
@@ -102,7 +102,23 @@ impl ServoDelegate for VelaTabServoDelegate {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Barrier {
+    Load,
+    History(usize),
+    Ready,
+    Capturing,
+}
+
 struct VelaTabState {
+    displayed: Cell<Option<i64>>,
+    requested: RefCell<Option<Url>>,
+    started: Cell<Instant>,
+    pending: Cell<Option<(i64, Barrier)>>,
+    history_index: Cell<usize>,
+    awaiting_history: Cell<bool>,
+    traversal: RefCell<Option<servo::TraversalId>>,
+    capture: Rc<RefCell<Option<Result<RgbaImage, String>>>>,
     rendering_context: Rc<SoftwareRenderingContext>,
     writer: ProtocolWriter,
     needs_repaint: Cell<bool>,
@@ -114,12 +130,100 @@ struct VelaTabState {
 impl VelaTabState {
     fn new(rendering_context: Rc<SoftwareRenderingContext>, writer: ProtocolWriter) -> Self {
         Self {
+            displayed: Cell::new(None),
+            requested: RefCell::new(None),
+            started: Cell::new(Instant::now()),
+            pending: Cell::new(None),
+            history_index: Cell::new(0),
+            awaiting_history: Cell::new(false),
+            traversal: RefCell::new(None),
+            capture: Rc::default(),
             rendering_context,
             writer,
             needs_repaint: Cell::new(false),
             closed: Cell::new(false),
             current_url: RefCell::new(String::new()),
             last_emitted_state: RefCell::new(None),
+        }
+    }
+
+    fn begin(&self, id: Option<i64>, barrier: Barrier) {
+        self.requested.borrow_mut().take();
+        self.started.set(Instant::now());
+        self.pending.set(id.map(|id| (id, barrier)));
+    }
+
+    fn probe_aborted_load(self: &Rc<Self>, active: &WebView, id: Option<i64>, reload: bool) {
+        // A top-level 204/205 drops the pending pipeline without
+        // changing history or sending Complete. Servo defers
+        // screenshot readiness until pending changes resolve,
+        // including aborts. Never interpret elapsed time as success.
+        if let Some(id) = id {
+            let weak = Rc::downgrade(self);
+            let pixel = euclid::Box2D::from_origin_and_size(
+                euclid::Point2D::new(0.0, 0.0),
+                euclid::Size2D::new(1.0, 1.0),
+            );
+            let rect = servo::WebViewRect::Device(pixel);
+            active.take_screenshot(Some(rect), move |result| {
+                if result.is_ok()
+                    && let Some(state) = weak.upgrade()
+                    && state.pending.get() == Some((id, Barrier::Load))
+                    && (reload || state.awaiting_history.replace(false))
+                {
+                    state.advance(Barrier::Load);
+                }
+            });
+        }
+    }
+
+    fn document_started(&self) {
+        if self.pending.get().is_none() && let Some(id) = self.displayed.get() {
+            self.writer.emit_navigation(id);
+            self.begin(Some(id), Barrier::Load);
+        }
+    }
+
+    fn advance(&self, event: Barrier) {
+        if let Some((id, waiting)) = self.pending.get()
+            && waiting == event
+        {
+            self.pending.set(Some((id, Barrier::Ready)));
+        }
+    }
+
+    // History restoration can skip load events. Once Servo confirms the target
+    // index (or completes a load/reload), fence the compositor's display lists.
+    fn poll_navigation(&self, active: &WebView) {
+        match self.pending.get() {
+            Some((id, Barrier::Ready))
+                if !self.awaiting_history.get() &&
+                    self.traversal.borrow().is_none() &&
+                    active.url().as_ref().is_some_and(is_loopback_url) =>
+            {
+                self.pending.set(Some((id, Barrier::Capturing)));
+                let capture = self.capture.clone();
+                active.take_screenshot(None, move |result| {
+                    *capture.borrow_mut() = Some(result.map_err(|err| format!("{err:?}")));
+                });
+            },
+            Some((id, Barrier::Capturing)) => {
+                if let Some(result) = self.capture.borrow_mut().take() {
+                    match result.and_then(encode_png_base64) {
+                        Ok(png) => {
+                            self.displayed.set(Some(id));
+                            self.pending.set(None);
+                            self.emit_state_from_webview(active, true);
+                            self.writer.emit_frame(Some(id), &png);
+                        },
+                        Err(err) => {
+                            self.writer.emit_error(&format!("navigation capture: {err}"));
+                            self.closed.set(true);
+                        },
+                    }
+                }
+            },
+            _ => {},
         }
     }
 
@@ -140,6 +244,9 @@ impl VelaTabState {
     }
 
     fn emit_state_from_webview(&self, webview: &WebView, force: bool) {
+        if self.pending.get().is_some() {
+            return;
+        }
         let url = webview
             .url()
             .map(|u| u.to_string())
@@ -156,7 +263,7 @@ impl VelaTabState {
 
         if should_emit {
             *self.last_emitted_state.borrow_mut() = Some((url.clone(), title.clone()));
-            self.writer.emit_state(&url, &title);
+            self.writer.emit_state(self.displayed.get(), &url, &title);
         }
     }
 }
@@ -173,6 +280,19 @@ impl WebViewDelegate for VelaTabState {
     }
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
+        // The committed URL can arrive before Started. A request alone is
+        // insufficient: a subframe or HTTP 204/205 may never replace the page.
+        let changed_document_url =
+            self.current_url.borrow().split('#').next() != url.as_str().split('#').next();
+        let request = self.requested.borrow_mut().take();
+        if let Some(target) = request && changed_document_url {
+            self.document_started();
+            // A different URL can be a redirect or an unrelated pushState
+            // following an aborted load. The latter never sends Complete.
+            if target != url {
+                self.advance(Barrier::Load);
+            }
+        }
         *self.current_url.borrow_mut() = url.to_string();
         self.emit_state_from_webview(&webview, false);
     }
@@ -181,12 +301,26 @@ impl WebViewDelegate for VelaTabState {
         self.emit_state_from_webview(&webview, false);
     }
 
-    fn notify_history_changed(&self, webview: WebView, _entries: Vec<Url>, _current: usize) {
+    fn notify_traversal_complete(&self, _: WebView, id: servo::TraversalId) {
+        let mut pending = self.traversal.borrow_mut();
+        if pending.as_ref() == Some(&id) {
+            *pending = None;
+        }
+    }
+
+    fn notify_history_changed(&self, webview: WebView, _entries: Vec<Url>, current: usize) {
+        self.awaiting_history.set(false);
+        self.history_index.set(current);
+        self.advance(Barrier::History(current));
         self.emit_state_from_webview(&webview, false);
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if matches!(status, LoadStatus::Started | LoadStatus::HeadParsed) {
+            self.document_started();
+        }
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
+            self.advance(Barrier::Load);
             self.emit_state_from_webview(&webview, true);
             self.request_repaint();
         }
@@ -210,8 +344,21 @@ impl WebViewDelegate for VelaTabState {
             .emit_error(&format!("webview crashed: {reason}"));
     }
 
-    fn request_navigation(&self, _webview: WebView, navigation_request: NavigationRequest) {
+    fn request_navigation(&self, webview: WebView, navigation_request: NavigationRequest) {
         if is_loopback_url(&navigation_request.url) {
+            // This delegate also receives iframe requests. Record a candidate
+            // only; wait for top-level history or load confirmation.
+            // Fragment jumps within a document need not fire a load event.
+            if self.pending.get().is_none()
+                && self.displayed.get().is_some()
+                && webview.url().is_some_and(|old| {
+                    let target = &navigation_request.url;
+                    target.fragment().is_none()
+                        || old.as_str().split('#').next() != target.as_str().split('#').next()
+                })
+            {
+                *self.requested.borrow_mut() = Some(navigation_request.url.clone());
+            }
             navigation_request.allow();
         } else {
             let blocked_url = navigation_request.url.clone();
@@ -374,6 +521,7 @@ fn paint_and_emit_frame(
     webview: &WebView,
     rendering_context: &SoftwareRenderingContext,
     writer: &ProtocolWriter,
+    state: &VelaTabState,
 ) {
     if let Err(err) = rendering_context.make_current() {
         writer.emit_error(&format!("failed to make rendering context current: {err:?}"));
@@ -381,6 +529,11 @@ fn paint_and_emit_frame(
     }
 
     webview.paint();
+    // Painting drives Servo's screenshot callback even while output is gated.
+    if state.pending.get().is_some() {
+        rendering_context.present();
+        return;
+    }
 
     let size = rendering_context.size();
     if size.width == 0 || size.height == 0 {
@@ -401,7 +554,7 @@ fn paint_and_emit_frame(
     };
 
     match encode_png_base64(image) {
-        Ok(png_b64) => writer.emit_frame(&png_b64),
+        Ok(png_b64) => writer.emit_frame(state.displayed.get(), &png_b64),
         Err(err) => writer.emit_error(&format!("failed to encode PNG frame: {err}")),
     }
 }
@@ -447,10 +600,23 @@ fn main() {
 
     let state = Rc::new(VelaTabState::new(rendering_context.clone(), writer.clone()));
     let mut webview: Option<WebView> = None;
+    let mut deferred = None;
+    let history_probe = Rc::new(Cell::new(false));
 
     'main_loop: loop {
         // Keep pumping Servo even during a continuous stream of input.
-        for msg in stdin_rx.try_iter().take(64) {
+        let resume = if state.pending.get().is_none() && !history_probe.get() {
+            deferred.take()
+        } else {
+            if state.started.get().elapsed() >= Duration::from_secs(30) {
+                writer.emit_error("navigation timed out");
+                break 'main_loop;
+            }
+            None
+        };
+        let mut resuming = resume.is_some();
+        for msg in resume.into_iter().chain(stdin_rx.try_iter()).take(64) {
+            let resumed = std::mem::take(&mut resuming);
             match msg {
                 StdinMessage::Error(message) => {
                     writer.emit_error(&message);
@@ -462,11 +628,39 @@ fn main() {
                     HostCommand::Close => {
                         break 'main_loop;
                     },
-                    HostCommand::Load(raw_url) => match parse_loopback_url(&raw_url) {
+                    HostCommand::Back(_) | HostCommand::Forward(_)
+                        if !resumed && state.pending.get().is_none()
+                            && state.requested.borrow().is_some() && deferred.is_none()
+                            && let Some(active) = webview.as_ref() => {
+                            // History can still refer to the outgoing document. Let Servo
+                            // settle the pending display list before querying its index.
+                            let probe = history_probe.clone();
+                            probe.set(true);
+                            state.started.set(Instant::now());
+                            active.take_screenshot(None, move |_| probe.set(false));
+                            deferred = Some(StdinMessage::Command(cmd));
+                        },
+                    HostCommand::Load(..) |
+                    HostCommand::Back(_) |
+                    HostCommand::Forward(_) |
+                    HostCommand::Reload(_)
+                        if state.pending.get().is_some() || history_probe.get() => {
+                            // Qt sends only one outstanding navigation, but a
+                            // page-initiated load can be ahead of it.
+                            if deferred.is_none() {
+                                deferred = Some(StdinMessage::Command(cmd));
+                            } else {
+                                writer.emit_error("navigation already pending");
+                            }
+                        },
+                    HostCommand::Load(raw_url, id) => match parse_loopback_url(&raw_url) {
                         Ok(url) => {
+                            state.begin(id, Barrier::Load);
+                            state.awaiting_history.set(id.is_some());
                             state.set_pending_url(&url);
                             if let Some(active) = webview.as_ref() {
                                 active.load(url);
+                                state.probe_aborted_load(active, id, false);
                             } else {
                                 let created =
                                     WebViewBuilder::new(&servo, rendering_context.clone())
@@ -483,27 +677,34 @@ fn main() {
                             writer.emit_error(&err);
                         },
                     },
-                    HostCommand::Back => {
+                    HostCommand::Back(id) | HostCommand::Forward(id) => {
                         if let Some(active) = webview.as_ref() {
-                            if active.can_go_back() {
-                                active.go_back(1);
+                            let back = active.can_go_back();
+                            let forward = active.can_go_forward();
+                            let index = state.history_index.get();
+                            if matches!(cmd, HostCommand::Back(_)) && back {
+                                state.begin(id, Barrier::History(index - 1));
+                                let traversal = active.go_back(1);
+                                *state.traversal.borrow_mut() = id.map(|_| traversal);
+                            } else if matches!(cmd, HostCommand::Forward(_)) && forward {
+                                state.begin(id, Barrier::History(index + 1));
+                                let traversal = active.go_forward(1);
+                                *state.traversal.borrow_mut() = id.map(|_| traversal);
+                            } else if let Some(id) = id {
+                                // The last scroll or link frame may still be in the pipe.
+                                // A no-op acknowledges history, not the current pixels.
+                                state.begin(Some(id), Barrier::Ready);
+                                writer.emit_history(id, back, forward);
                             }
                         } else {
-                            writer.emit_error("cannot go back before loading a page");
+                            writer.emit_error("cannot traverse history before loading a page");
                         }
                     },
-                    HostCommand::Forward => {
+                    HostCommand::Reload(id) => {
                         if let Some(active) = webview.as_ref() {
-                            if active.can_go_forward() {
-                                active.go_forward(1);
-                            }
-                        } else {
-                            writer.emit_error("cannot go forward before loading a page");
-                        }
-                    },
-                    HostCommand::Reload => {
-                        if let Some(active) = webview.as_ref() {
+                            state.begin(id, Barrier::Load);
                             active.reload();
+                            state.probe_aborted_load(active, id, true);
                         } else {
                             writer.emit_error("cannot reload before loading a page");
                         }
@@ -516,6 +717,8 @@ fn main() {
                             rendering_context.resize(new_size);
                         }
                     },
+                    HostCommand::Click { .. } | HostCommand::Wheel { .. } | HostCommand::Key { .. }
+                        if state.pending.get().is_some() => {},
                     HostCommand::Click { x, y } => {
                         if let Some(active) = webview.as_ref() {
                             let point = WebViewPoint::Device(DevicePoint::new(x, y));
@@ -603,7 +806,10 @@ fn main() {
         if state.take_needs_repaint()
             && let Some(active) = webview.as_ref()
         {
-            paint_and_emit_frame(active, &rendering_context, &writer);
+            paint_and_emit_frame(active, &rendering_context, &writer, &state);
+        }
+        if let Some(active) = webview.as_ref() {
+            state.poll_navigation(active);
         }
 
         if state.is_closed() {

@@ -9,6 +9,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QProcess>
+#include <QQueue>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QTimer>
@@ -76,6 +77,42 @@ static int nextTabId() {
 
 class EngineCanvas final : public QWidget {
   QPixmap frame_;
+  QPointF pressPosition_;
+  enum class Gesture { Idle, Pressed, Dragging };
+  Gesture gesture_ = Gesture::Idle;
+  bool awaitingFrame_ = false;
+  QPoint pressViewport_;
+  QPoint lastViewport_;
+
+  void advanceDrag(const QPointF &pos) {
+    if (gesture_ == Gesture::Idle ||
+        (gesture_ == Gesture::Pressed && withinTapDistance(pos)))
+      return;
+    gesture_ = Gesture::Dragging;
+    int x = 0, y = 0;
+    const QRect bounds = targetRect();
+    if (!bounds.isValid()) {
+      gesture_ = Gesture::Idle;
+      return;
+    }
+    const QPointF edge(qBound(double(bounds.left()), pos.x(), double(bounds.right())),
+                       qBound(double(bounds.top()), pos.y(), double(bounds.bottom())));
+    if (!mapToViewport(edge, x, y)) {
+      gesture_ = Gesture::Idle;
+      return;
+    }
+    const QPoint delta = lastViewport_ - QPoint(x, y);
+    lastViewport_ = QPoint(x, y);
+    if (!delta.isNull() && onWheel)
+      onWheel(pressViewport_.x(), pressViewport_.y(),
+              qBound(-kMaxWheelDelta, delta.x(), kMaxWheelDelta),
+              qBound(-kMaxWheelDelta, delta.y(), kMaxWheelDelta));
+  }
+
+  bool withinTapDistance(const QPointF &pos) const {
+    return (pos - pressPosition_).manhattanLength() < QApplication::startDragDistance();
+  }
+
   QSize logicalViewport_{kInitialViewportWidth, kInitialViewportHeight};
 
   QSize referenceSize() const {
@@ -175,11 +212,20 @@ public:
   }
 
   void setFrame(const QPixmap &pixmap) {
+    if (frame_.size() != pixmap.size())
+      gesture_ = Gesture::Idle;
+    awaitingFrame_ = false;
     frame_ = pixmap;
     update();
   }
 
+  void beginNavigation() {
+    gesture_ = Gesture::Idle;
+    awaitingFrame_ = true;
+  }
+
   void clearFrame() {
+    gesture_ = Gesture::Idle;
     frame_ = QPixmap();
     update();
   }
@@ -205,19 +251,62 @@ protected:
     p.drawText(rect(), Qt::AlignCenter, "Vela Engine · waiting for frame");
   }
 
+  bool event(QEvent *e) override {
+    switch (e->type()) {
+    case QEvent::Wheel:
+    case QEvent::UngrabMouse:
+    case QEvent::WindowDeactivate:
+    case QEvent::FocusOut:
+    case QEvent::Hide:
+    case QEvent::TouchCancel:
+      gesture_ = Gesture::Idle;
+      break;
+    default:
+      break;
+    }
+    return QWidget::event(e);
+  }
+
   void mousePressEvent(QMouseEvent *e) override {
+    gesture_ = Gesture::Idle;
     if (e->button() != Qt::LeftButton) {
       QWidget::mousePressEvent(e);
       return;
     }
     setFocus(Qt::MouseFocusReason);
-    int px = 0;
-    int py = 0;
-    if (!mapToViewport(e->position(), px, py))
-      return;
-    if (onClick)
-      onClick(px, py);
+    pressPosition_ = e->position();
+    if (!awaitingFrame_ && !frame_.isNull() &&
+        mapToViewport(pressPosition_, pressViewport_.rx(), pressViewport_.ry())) {
+      lastViewport_ = pressViewport_;
+      gesture_ = Gesture::Pressed;
+    }
     e->accept();
+  }
+
+  void mouseMoveEvent(QMouseEvent *e) override {
+    if (gesture_ == Gesture::Idle || !(e->buttons() & Qt::LeftButton)) {
+      gesture_ = Gesture::Idle;
+      QWidget::mouseMoveEvent(e);
+      return;
+    }
+    advanceDrag(e->position());
+    e->accept();
+  }
+
+  void mouseReleaseEvent(QMouseEvent *e) override {
+    if (e->button() != Qt::LeftButton) {
+      QWidget::mouseReleaseEvent(e);
+      return;
+    }
+    // A move may be coalesced away, or the pointer may return after a drag.
+    advanceDrag(e->position());
+    const bool tap = gesture_ == Gesture::Pressed;
+    gesture_ = Gesture::Idle;
+    e->accept();
+    int px = 0, py = 0;
+    if (tap && onClick && QRectF(targetRect()).contains(e->position()) &&
+        mapToViewport(pressPosition_, px, py))
+      onClick(px, py);
   }
 
   void wheelEvent(QWheelEvent *e) override {
@@ -281,6 +370,7 @@ protected:
   }
 
   void resizeEvent(QResizeEvent *e) override {
+    gesture_ = Gesture::Idle;
     QWidget::resizeEvent(e);
     if (onResize)
       onResize(width(), height());
@@ -308,6 +398,11 @@ class EngineTab final : public QWidget {
   QString errorMessage_;
   QUrl initialUrl_;
   bool loadSent_ = false;
+  qint64 nextId_ = 0;
+  qint64 displayedId_ = 0;
+  QQueue<QJsonObject> navigations_;
+  QTimer *navigationDeadline_ = nullptr;
+  bool navigationTimedOut_ = false;
   bool processActive_ = false;
   bool closing_ = false;
   int lastSentWidth_ = kInitialViewportWidth;
@@ -359,6 +454,44 @@ class EngineTab final : public QWidget {
     }
   }
 
+  void cancelPageInput() {
+    canvas_->beginNavigation();
+    clearPendingWheel();
+  }
+
+  qint64 expectedId() const {
+    return navigations_.isEmpty() ? displayedId_
+                                  : navigations_.head().value("nav_id").toInteger();
+  }
+
+  void enqueueNavigation(QJsonObject command) {
+    if (navigations_.size() >= 8) {
+      showError("Too many pending navigation requests");
+      return;
+    }
+    command.insert("nav_id", ++nextId_);
+    navigations_.enqueue(command);
+    if (navigations_.size() == 1)
+      startNavigation();
+  }
+
+  void startNavigation() {
+    cancelPageInput();
+    const auto command = navigations_.head();
+    if (command.contains("url"))
+      currentUrl_ = command.value("url").toString();
+    navigationDeadline_->start();
+    loadSent_ = sendCommand(command);
+    notifyStateChanged();
+  }
+
+  void finishNavigation() {
+    navigationDeadline_->stop();
+    navigations_.dequeue();
+    if (!navigations_.isEmpty())
+      startNavigation();
+  }
+
   bool sendCommand(const QJsonObject &cmd) {
     if (!proc_ || proc_->state() != QProcess::Running || closing_)
       return false;
@@ -373,7 +506,7 @@ class EngineTab final : public QWidget {
   }
 
   bool sendInputCommand(const QJsonObject &cmd) {
-    if (!processActive_ || !loadSent_ || closing_ || !proc_ ||
+    if (!navigations_.isEmpty() || !processActive_ || !loadSent_ || closing_ || !proc_ ||
         proc_->state() != QProcess::Running)
       return false;
     if (proc_->bytesToWrite() >= kMaxPendingWriteBytes)
@@ -408,7 +541,7 @@ class EngineTab final : public QWidget {
   }
 
   void handleWheel(int x, int y, int dx, int dy) {
-    if (!processActive_ || !loadSent_ || closing_)
+    if (!navigations_.isEmpty() || !processActive_ || !loadSent_ || closing_)
       return;
     if (wheelTimer_ && !wheelTimer_->isActive() && !hasPendingWheel_) {
       if (sendInputCommand(QJsonObject{
@@ -508,11 +641,22 @@ class EngineTab final : public QWidget {
     }
     const QJsonObject obj = doc.object();
     const QString ev = obj.value("event").toString();
+    if (ev == "state" || ev == "frame" || ev == "navigation") {
+      if (!processActive_ || expectedId() == 0 ||
+          obj.value("nav_id").toInteger(-1) != expectedId())
+        return;
+    }
+    if (ev == "navigation") {
+      cancelPageInput();
+      return;
+    }
     if (ev == "state") {
       const QString nextUrl = obj.value("url").toString().left(4096);
       const QString nextTitle = obj.value("title").toString().left(512);
-      if (!nextUrl.isEmpty())
+      if (!nextUrl.isEmpty() && nextUrl != currentUrl_) {
+        cancelPageInput();
         currentUrl_ = nextUrl;
+      }
       currentTitle_ = nextTitle;
       if (processActive_)
         errorMessage_.clear();
@@ -531,7 +675,14 @@ class EngineTab final : public QWidget {
         showError("Vela Engine failed to decode PNG frame");
         return;
       }
-      canvas_->setFrame(QPixmap::fromImage(img));
+      const auto pixmap = QPixmap::fromImage(img);
+      if (pixmap.isNull())
+        return;
+      canvas_->setFrame(pixmap);
+      if (!navigations_.isEmpty()) {
+        displayedId_ = expectedId();
+        finishNavigation();
+      }
       if (processActive_)
         clearError();
       return;
@@ -707,6 +858,19 @@ public:
     };
     root->addWidget(canvas_, 1);
 
+    // A missing destination frame must never unlock the previous document.
+    navigationDeadline_ = new QTimer(this);
+    navigationDeadline_->setObjectName("velaNavigationDeadline");
+    navigationDeadline_->setSingleShot(true);
+    navigationDeadline_->setInterval(30000);
+    QObject::connect(navigationDeadline_, &QTimer::timeout, this, [this] {
+      if (closing_ || !processActive_ || navigations_.isEmpty())
+        return;
+      navigationTimedOut_ = true;
+      processActive_ = false;
+      proc_->kill();
+    });
+
     resizeTimer_ = new QTimer(this);
     resizeTimer_->setSingleShot(true);
     QObject::connect(resizeTimer_, &QTimer::timeout, this,
@@ -748,10 +912,11 @@ public:
       if (closing_)
         return;
       processActive_ = true;
-      loadSent_ = sendCommand(
-          QJsonObject{{"cmd", "load"},
-                      {"url", initialUrl_.toString(QUrl::FullyEncoded)}});
-      notifyStateChanged();
+      navigationTimedOut_ = false;
+      navigations_.clear();
+      displayedId_ = 0;
+      enqueueNavigation({{"cmd", "load"},
+                         {"url", initialUrl_.toString(QUrl::FullyEncoded)}});
       if (loadSent_ && resizeTimer_)
         resizeTimer_->start(80);
     });
@@ -778,6 +943,11 @@ public:
           clearPendingWheel();
           canvas_->clearFrame();
           restartButton_->show();
+          navigationDeadline_->stop();
+          if (navigationTimedOut_) {
+            showError("Vela Engine navigation timed out. Check the page and helper version.");
+            return;
+          }
           showError(
               QString("Vela Engine process %1 (code %2)")
                   .arg(exitStatus == QProcess::CrashExit ? "crashed" : "exited")
@@ -799,25 +969,22 @@ public:
       return;
     }
     clearError();
-    currentUrl_ = target.toString(QUrl::FullyEncoded);
-    loadSent_ =
-        sendCommand(QJsonObject{{"cmd", "load"}, {"url", currentUrl_}});
-    notifyStateChanged();
+    enqueueNavigation({{"cmd", "load"}, {"url", target.toString(QUrl::FullyEncoded)}});
   }
 
   void goBack() {
     if (processActive_ && loadSent_ && !closing_)
-      sendCommand(QJsonObject{{"cmd", "back"}});
+      enqueueNavigation({{"cmd", "back"}});
   }
 
   void goForward() {
     if (processActive_ && loadSent_ && !closing_)
-      sendCommand(QJsonObject{{"cmd", "forward"}});
+      enqueueNavigation({{"cmd", "forward"}});
   }
 
   void reload() {
     if (processActive_ && loadSent_ && !closing_)
-      sendCommand(QJsonObject{{"cmd", "reload"}});
+      enqueueNavigation({{"cmd", "reload"}});
   }
 
   void closeEngine() {

@@ -23,7 +23,9 @@ int main(int argc, char **argv){
    char line[80];
    while(fgets(line, sizeof line, stdin)) {
      int steps = 0;
-     if(sscanf(line, "%u%u%d", &x, &y, &steps)<2 || steps < -32 || steps > 32)return 6;
+     unsigned end_x, end_y;
+     int drag = sscanf(line, "drag %u%u%u%u", &x, &y, &end_x, &end_y) == 4;
+     if(!drag && (sscanf(line, "%u%u%d", &x, &y, &steps)<2 || steps < -32 || steps > 32))return 6;
      zwlr_virtual_pointer_v1_motion_absolute(p,++t,x,y,1280,800);
      zwlr_virtual_pointer_v1_frame(p);
      if(wl_display_roundtrip(d)<0)return 5;
@@ -39,8 +41,13 @@ int main(int argc, char **argv){
        zwlr_virtual_pointer_v1_button(p,++t,0x110,down);
        zwlr_virtual_pointer_v1_frame(p);
        if(wl_display_roundtrip(d)<0)return 5;
+       if(down && drag) {
+         zwlr_virtual_pointer_v1_motion_absolute(p,++t,end_x,end_y,1280,800);
+         zwlr_virtual_pointer_v1_frame(p);
+         if(wl_display_roundtrip(d)<0)return 5;
+       }
      }
-     puts("clicked");fflush(stdout);
+     puts(drag ? "dragged" : "clicked");fflush(stdout);
    }
    wl_display_disconnect(d);return 0;
  }

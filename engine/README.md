@@ -4,6 +4,8 @@ Vela Engine is an experimental browser engine based on [Servo at `de9da00dea`](h
 
 ## Live tab
 
+After building the matching helper, run `python3 engine/test_navigation.py /path/to/vela-tab` from the Vela repository root (Linux, Pillow). The test holds a local response open during resize, checks the first destination pixels after a link click and exercises Back during loading, history boundaries, reload, redirects, stopped documents, iframe links and HTTP 204/205 responses on an existing tab. Fragment URL checks do not establish scroll position restoration.
+
 If the renderer exits unexpectedly, the tab clears the last frame and displays an error. **Restart Vela Engine** starts a fresh process and requests the local URL again. It does not restore form values, JavaScript state or navigation history. Close the tab instead if you do not want to repeat the request.
 
 After following the Linux build instructions below, run this in the patched Servo checkout:
@@ -14,14 +16,14 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo --config vela/frame-dev.toml
 
 The config optimizes `png` and `fdeflate` in the development build without changing the frame format. The first build may recompile dependent crates. Omit `--config vela/frame-dev.toml` to compare with the standard development build. Keep separate copies of the helpers because both commands write the same path. Compare them with the [long-page test](../docs/TESTING.md#long-page-scrolling).
 
-Build Vela Desktop from the same Vela revision. From `desktop/`, point the helper at a trusted local test page you already serve:
+Build Vela Desktop from the same Vela revision. The desktop sends a `nav_id` with each load, reload and history command. Only a matching frame releases the input lock. A history no-op also returns a fresh frame, so the tab cannot accept clicks on stale pixels. A missing response after 30 seconds stops the helper and offers manual restart, not an automatic retry. From `desktop/`, point the helper at a trusted local test page you already serve:
 
 ```sh
 VELA_ENGINE_BIN="$PWD/../../vela-engine-lab/target/debug/vela-tab" \
 VELA_ENGINE_TAB=http://127.0.0.1:8080/ target/release/vela
 ```
 
-The extra tab displays a Vela Engine label, title and URL. Scroll with the wheel over the page, then click a field to type. Basic editing keys and Enter go to the focused WebView. Ctrl+W closes the tab. The tab is not restored. A missing helper shows an error rather than loading the page in Qt.
+The extra tab displays a Vela Engine label, title and URL. Scroll with the wheel or drag with the left mouse button. Click a field to type. A click activates on release; dragging across a link does not open it. Basic editing keys and Enter go to the focused WebView. Ctrl+W closes the tab. The tab is not restored. A missing helper shows an error rather than loading the page in Qt.
 
 Input travels over private pipes to a persistent Servo WebView. Use only a trusted binary, synthetic data and trusted local content. This prototype is not a sandbox for untrusted sites. IME composition, clipboard shortcuts and touch gestures are not covered by this input path.
 
