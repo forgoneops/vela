@@ -21,7 +21,27 @@ TIMEOUT = 15
 RESIZED = (640, 400)
 RED = (255, 0, 0)
 BLUE = (0, 0, 255)
+GREEN = (0, 255, 0)
 PAGES = {
+    "/anchors": b'<!doctype html><style>body{margin:0}section{height:100vh}'
+                b'a{position:fixed;inset:0}</style><section style="background:red">'
+                b'<a href="#blue">Jump</a></section><section id="blue" style="background:blue"></section>',
+    "/offset": b'<!doctype html><style>body{margin:0}section{height:100vh}'
+               b'a{position:fixed;inset:0}</style><section style="background:red">'
+               b'<a href="#blue">Jump</a></section><section style="background:lime"></section>'
+               b'<section id="blue" style="background:blue"></section>'
+               b'<script>window.onload=()=>window.scrollTo(0, window.innerHeight)</script>',
+    "/repeat": b'''<!doctype html><style>
+body{margin:0}section{height:100vh}button{position:fixed;inset:0;background:transparent;border:0}
+</style><section style="background:red"></section><section style="background:lime"></section>
+<section style="background:blue"></section><button onclick="advance()"></button>
+<script>
+let index=0;
+function advance(){
+  history.pushState({index: ++index}, '', location.href);
+  window.scrollTo(0, innerHeight*index);
+}
+</script>''',
     "/a": b'<!doctype html><body style="background:red">'
           b'<a href="/b" style="position:fixed;inset:0">Open B</a>',
     "/b": b'<!doctype html><body style="background:blue">',
@@ -276,6 +296,37 @@ class Navigation(unittest.TestCase):
                 self.fail("redirect returned the old document before B responded")
         self.server.release.set()
         self.expect_navigation(2, "/b", BLUE, size=RESIZED)
+
+    def test_anchor_link(self):
+        self.send("load", nav_id=2, url=self.origin + "/anchors")
+        self.expect_navigation(2, "/anchors", RED)
+        self.send("click", x=100, y=100)
+        self.expect_parent_color(BLUE, "fragment did not scroll into view")
+        self.send("back", nav_id=3)
+        self.expect_navigation(3, "/anchors", RED)
+        self.send("forward", nav_id=4)
+        self.expect_navigation(4, "/anchors#blue", BLUE)
+
+    def test_offset_before_anchor(self):
+        self.send("load", nav_id=2, url=self.origin + "/offset")
+        self.expect_parent_color(GREEN, "scrollTo did not reach nonzero start")
+        self.send("click", x=100, y=100)
+        self.expect_parent_color(BLUE, "fragment jump did not reach blue")
+        self.send("back", nav_id=3)
+        self.expect_navigation(3, "/offset", GREEN)
+        self.send("forward", nav_id=4)
+        self.expect_navigation(4, "/offset#blue", BLUE)
+
+    def test_identical_urls(self):
+        self.send('load', nav_id=2, url=self.origin + '/repeat')
+        self.expect_navigation(2, '/repeat', RED)
+        for color in (GREEN, BLUE):
+            self.send('click', x=100, y=100)
+            self.expect_parent_color(color, 'pushState did not reach expected offset')
+        for i, (direction, color) in enumerate((('back', GREEN), ('back', RED),
+                                                ('forward', GREEN), ('forward', BLUE)), 3):
+            self.send(direction, nav_id=i)
+            self.expect_navigation(i, '/repeat', color)
 
     def test_host_fragment(self):
         self.send("load", nav_id=2, url=self.origin + "/a#section")
