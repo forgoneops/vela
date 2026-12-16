@@ -79,6 +79,7 @@ class EngineCanvas final : public QWidget {
   QPointF pressPosition_;
   enum class Gesture { Idle, Pressed, Dragging };
   Gesture gesture_ = Gesture::Idle;
+  QPoint pressViewport_;
   QPoint lastViewport_;
 
   void advanceDrag(const QPointF &pos) {
@@ -94,7 +95,8 @@ class EngineCanvas final : public QWidget {
     const QPoint delta = lastViewport_ - QPoint(x, y);
     lastViewport_ = QPoint(x, y);
     if (!delta.isNull() && onWheel)
-      onWheel(x, y, qBound(-kMaxWheelDelta, delta.x(), kMaxWheelDelta),
+      onWheel(pressViewport_.x(), pressViewport_.y(),
+              qBound(-kMaxWheelDelta, delta.x(), kMaxWheelDelta),
               qBound(-kMaxWheelDelta, delta.y(), kMaxWheelDelta));
   }
 
@@ -207,6 +209,8 @@ public:
     update();
   }
 
+  void cancelGesture() { gesture_ = Gesture::Idle; }
+
   void clearFrame() {
     gesture_ = Gesture::Idle;
     frame_ = QPixmap();
@@ -258,8 +262,11 @@ protected:
     }
     setFocus(Qt::MouseFocusReason);
     pressPosition_ = e->position();
-    if (!frame_.isNull() && mapToViewport(pressPosition_, lastViewport_.rx(), lastViewport_.ry()))
+    if (!frame_.isNull() &&
+        mapToViewport(pressPosition_, pressViewport_.rx(), pressViewport_.ry())) {
+      lastViewport_ = pressViewport_;
       gesture_ = Gesture::Pressed;
+    }
     e->accept();
   }
 
@@ -429,6 +436,11 @@ class EngineTab final : public QWidget {
     }
   }
 
+  void cancelPageInput() {
+    canvas_->cancelGesture();
+    clearPendingWheel();
+  }
+
   bool sendCommand(const QJsonObject &cmd) {
     if (!proc_ || proc_->state() != QProcess::Running || closing_)
       return false;
@@ -581,8 +593,10 @@ class EngineTab final : public QWidget {
     if (ev == "state") {
       const QString nextUrl = obj.value("url").toString().left(4096);
       const QString nextTitle = obj.value("title").toString().left(512);
-      if (!nextUrl.isEmpty())
+      if (!nextUrl.isEmpty() && nextUrl != currentUrl_) {
+        cancelPageInput();
         currentUrl_ = nextUrl;
+      }
       currentTitle_ = nextTitle;
       if (processActive_)
         errorMessage_.clear();
@@ -868,6 +882,7 @@ public:
       showError("Vela Engine is not running; cannot navigate");
       return;
     }
+    cancelPageInput();
     clearError();
     currentUrl_ = target.toString(QUrl::FullyEncoded);
     loadSent_ =
@@ -876,18 +891,24 @@ public:
   }
 
   void goBack() {
-    if (processActive_ && loadSent_ && !closing_)
+    if (processActive_ && loadSent_ && !closing_) {
+      cancelPageInput();
       sendCommand(QJsonObject{{"cmd", "back"}});
+    }
   }
 
   void goForward() {
-    if (processActive_ && loadSent_ && !closing_)
+    if (processActive_ && loadSent_ && !closing_) {
+      cancelPageInput();
       sendCommand(QJsonObject{{"cmd", "forward"}});
+    }
   }
 
   void reload() {
-    if (processActive_ && loadSent_ && !closing_)
+    if (processActive_ && loadSent_ && !closing_) {
+      cancelPageInput();
       sendCommand(QJsonObject{{"cmd", "reload"}});
+    }
   }
 
   void closeEngine() {

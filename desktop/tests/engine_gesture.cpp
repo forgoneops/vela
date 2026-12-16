@@ -11,7 +11,11 @@ int main(int argc, char **argv) {
   canvas.setFrame(QPixmap(800, 500));
   QList<QPoint> clicks;
   QList<QPoint> deltas;
-  canvas.onWheel = [&](int, int, int dx, int dy) { deltas.append(QPoint(dx, dy)); };
+  QList<QPoint> targets;
+  canvas.onWheel = [&](int x, int y, int dx, int dy) {
+    targets.append(QPoint(x, y));
+    deltas.append(QPoint(dx, dy));
+  };
   canvas.onClick = [&](int x, int y) { clicks.append(QPoint(x, y)); };
   auto send = [&](QEvent::Type type, QPointF pos) {
     QMouseEvent e(type, pos, pos,
@@ -33,6 +37,21 @@ int main(int argc, char **argv) {
     return 2;
   if (deltas != QList<QPoint>{QPoint(0, -140), QPoint(0, -140), QPoint(0, 140)})
     return 7;
+  for (const QPoint &target : targets)
+    if (target != QPoint(240, 160))
+      return 9;
+  send(QEvent::MouseButtonPress, start);
+  canvas.clearFrame();
+  canvas.setFrame(QPixmap(800, 500));
+  send(QEvent::MouseButtonRelease, start);
+  if (!clicks.isEmpty())
+    return 10;
+  send(QEvent::MouseButtonPress, start);
+  canvas.cancelGesture();  // URL changed without resizing the viewport.
+  canvas.setFrame(QPixmap(800, 500));
+  send(QEvent::MouseButtonRelease, start);
+  if (!clicks.isEmpty())
+    return 11;
   for (auto type : {QEvent::UngrabMouse, QEvent::WindowDeactivate, QEvent::Hide,
                     QEvent::TouchCancel, QEvent::FocusOut}) {
     send(QEvent::MouseButtonPress, start);
