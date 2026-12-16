@@ -453,7 +453,7 @@ index 02cec1e8a..649a99d4f 100644
      pub(crate) fn scroll_to_the_fragment(&self, cx: &mut JSContext, fragment: &str) {
          // Step 1. If document's indicated part is null, then set document's target element to null.
 diff --git a/components/script/dom/window/history.rs b/components/script/dom/window/history.rs
-index 1ab44b9e8..775096344 100644
+index 1ab44b9e8..6a4f2d06f 100644
 --- a/components/script/dom/window/history.rs
 +++ b/components/script/dom/window/history.rs
 @@ -12,6 +12,7 @@ use js::jsval::{JSVal, NullValue, UndefinedValue};
@@ -539,21 +539,32 @@ index 1ab44b9e8..775096344 100644
          // Steps 5
          let document = self.window.Document();
          let old_url = document.url();
-@@ -105,7 +143,12 @@ impl History {
+@@ -105,7 +143,11 @@ impl History {
          let hash_changed = old_url.fragment() != url.fragment();
  
          // Step 8
 -        if let Some(fragment) = url.fragment() {
-+        if let Some((x, y)) = position {
++        if position.is_some() {
 +            if hash_changed {
 +                document.update_target_for_history_traversal(cx, url.fragment());
 +            }
-+            self.window.scroll(cx, x, y, ScrollBehavior::Instant);
 +        } else if let Some(fragment) = url.fragment() {
              document.scroll_to_the_fragment(cx, fragment);
          }
  
-@@ -239,6 +282,7 @@ impl History {
+@@ -161,6 +203,11 @@ impl History {
+             );
+         }
+ 
++        // Step 16.2: popstate handlers can rebuild the scrollable area.
++        if let Some((x, y)) = position {
++            self.window.scroll(cx, x, y, ScrollBehavior::Instant);
++        }
++
+         // Step 16.3
+         if hash_changed {
+             let event = HashChangeEvent::new(
+@@ -239,6 +286,7 @@ impl History {
          // Step 8
          let state_id = match push_or_replace {
              PushOrReplace::Push => {

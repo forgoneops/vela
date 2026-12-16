@@ -23,6 +23,23 @@ RED = (255, 0, 0)
 BLUE = (0, 0, 255)
 GREEN = (0, 255, 0)
 PAGES = {
+    "/rebuild": b'''<!doctype html><style>
+body{margin:0;background:red}section{height:100vh;background:lime;margin-top:100vh}
+button{position:fixed;inset:0;background:transparent;border:0}
+</style><section></section><button onclick="collapsePage()"></button>
+<script>
+const section = document.querySelector('section');
+window.onload = () => scrollTo(0, innerHeight);
+function collapsePage(){
+  history.pushState({short:true}, '', '/short');
+  section.hidden = true;
+  document.body.style.background = 'blue';
+}
+onpopstate = e => {
+  section.hidden = !!e.state;
+  document.body.style.background = e.state ? 'blue' : 'red';
+};
+</script>''',
     "/anchors": b'<!doctype html><style>body{margin:0}section{height:100vh}'
                 b'a{position:fixed;inset:0}</style><section style="background:red">'
                 b'<a href="#blue">Jump</a></section><section id="blue" style="background:blue"></section>',
@@ -296,6 +313,16 @@ class Navigation(unittest.TestCase):
                 self.fail("redirect returned the old document before B responded")
         self.server.release.set()
         self.expect_navigation(2, "/b", BLUE, size=RESIZED)
+
+    def test_popstate_rebuild_before_scroll(self):
+        self.send('load', nav_id=2, url=self.origin + '/rebuild')
+        self.expect_parent_color(GREEN, 'initial document did not scroll')
+        self.send('click', x=100, y=100)
+        self.expect_parent_color(BLUE, 'short document did not appear')
+        self.send('back', nav_id=3)
+        self.expect_navigation(3, '/rebuild', GREEN)
+        self.send('forward', nav_id=4)
+        self.expect_navigation(4, '/short', BLUE)
 
     def test_anchor_link(self):
         self.send("load", nav_id=2, url=self.origin + "/anchors")
