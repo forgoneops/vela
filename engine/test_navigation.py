@@ -126,7 +126,8 @@ function advance(){
 
 class FixtureServer(ThreadingHTTPServer):
     reload_status: int | None = None
-    reload_done: threading.Event
+    reload_checkpoint: threading.Event
+    hold_reload = False
     send_headers_early = False
     requested: threading.Event
     release: threading.Event
@@ -147,7 +148,7 @@ class Pages(BaseHTTPRequestHandler):
             self.send_response(self.server.reload_status)
             self.send_header("Content-Length", "0")
             self.end_headers()
-            self.server.reload_done.set()
+            self.server.reload_checkpoint.set()
             return
         if self.path in ("/204", "/205"):
             self.send_response(int(self.path[1:]))
@@ -168,12 +169,15 @@ class Pages(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
-        # Only the link case lets Servo commit B's URL before the body.
-        early = self.path == "/b" and self.server.send_headers_early
+        hold = self.path == "/b" or (self.path == "/reload" and self.server.hold_reload)
+        early = hold and self.server.send_headers_early
         if early:
             self.end_headers()
-        if self.path == "/b":
-            self.server.requested.set()
+        if hold:
+            if self.path == "/b":
+                self.server.requested.set()
+            else:
+                self.server.reload_checkpoint.set()
             if not self.server.release.wait(2 * TIMEOUT):
                 return
         if not early:
@@ -319,15 +323,39 @@ class Navigation(unittest.TestCase):
 
     def check_no_content_reload(self, status):
         self.server.reload_status = status
-        self.server.reload_done = threading.Event()
+        self.server.reload_checkpoint = threading.Event()
         self.send("load", nav_id=2, url=self.origin + "/reload")
         self.expect_navigation(2, "/reload", RED)
         self.send("reload", nav_id=3)
-        self.assertTrue(self.server.reload_done.wait(TIMEOUT))
+        self.assertTrue(self.server.reload_checkpoint.wait(TIMEOUT))
         self.expect_navigation(3, "/reload", RED)
         self.server.reload_status = None
         self.send("reload", nav_id=4)
         self.expect_navigation(4, "/reload", BLUE)
+
+    def check_slow_reload(self, *, headers_sent):
+        self.send("load", nav_id=2, url=self.origin + "/reload")
+        self.expect_navigation(2, "/reload", RED)
+        self.server.hold_reload = True
+        self.server.reload_checkpoint = threading.Event()
+        self.server.send_headers_early = headers_sent
+        self.send("reload", nav_id=3)
+        self.assertTrue(self.server.reload_checkpoint.wait(TIMEOUT), "reload did not reach server")
+        self.send("resize", width=RESIZED[0], height=RESIZED[1])
+        # This is a bounded server-side hold, not a client acknowledgement.
+        # Only queued red repaints from the previously displayed page are valid.
+        for event in self.events_until(time.monotonic() + 1):
+            if event["event"] == "frame":
+                self.assertEqual(event["nav_id"], 2, "premature reload frame")
+                self.check_pixels(event, RED, "unexpected pixels during reload")
+        self.server.release.set()
+        self.expect_navigation(3, "/reload", BLUE, size=RESIZED)
+
+    def test_slow_reload_headers(self):
+        self.check_slow_reload(headers_sent=False)
+
+    def test_slow_reload_body(self):
+        self.check_slow_reload(headers_sent=True)
 
     def test_reload_204(self):
         self.check_no_content_reload(204)
