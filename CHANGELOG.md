@@ -15,7 +15,7 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 
 ### Vela Engine · experimental
 
-- **Scroll position.** On local pages, Back and Forward now restore the viewport after fragment jumps and `pushState` calls, including separate entries with identical URLs. Pages can opt out with `history.scrollRestoration = "manual"`. This applies to the current document, not nested scroll areas or a restarted tab.
+- **Scroll position.** On local pages, Back and Forward now restore the viewport after fragment jumps and `pushState` calls, including separate entries with identical URLs. Pages can opt out with `history.scrollRestoration = "manual"`. This applies to the current document, not nested scroll areas or a restarted tab. [#16](https://github.com/forgoneops/vela/pull/16)
 
 - **Pointer gestures.** On Linux, drag to scroll a local page without following a link under the pointer. A click activates on release. Changing frame dimensions cancels a pending gesture. During load, reload and history traversal, the tab ignores input until the matching frame arrives, even at the end of the history list. Opening or reloading a local URL that returns HTTP 204 or 205 now leaves the existing page usable. Rebuild both Vela and `vela-tab`. [#15](https://github.com/forgoneops/vela/pull/15)
 
