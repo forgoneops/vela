@@ -15,7 +15,7 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 
 ### Vela Engine · experimental
 
-- **Window resizing.** The experimental Linux tab waits for the page to update its layout before showing the first frame at a new size. During rapid resizing it can skip intermediate sizes. Rebuild `vela-tab` to use the fix.
+- **Window resizing.** The experimental Linux tab waits for the page to update its layout before showing the first frame at a new size. During rapid resizing it can skip intermediate sizes. Rebuild `vela-tab` to use the fix. [#18](https://github.com/forgoneops/vela/pull/18)
 
 - **Reload tests.** Linux tests now check that resizing a tab during a slow reload does not expose the old page as the new one. They cover delays before headers and before the response body. No runtime change. [#17](https://github.com/forgoneops/vela/pull/17)
 
