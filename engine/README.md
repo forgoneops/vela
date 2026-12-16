@@ -21,7 +21,7 @@ VELA_ENGINE_BIN="$PWD/../../vela-engine-lab/target/debug/vela-tab" \
 VELA_ENGINE_TAB=http://127.0.0.1:8080/ target/release/vela
 ```
 
-The extra tab displays a Vela Engine label, title and URL. Scroll with the wheel over the page, then click a field to type. Basic editing keys and Enter go to the focused WebView. Ctrl+W closes the tab. The tab is not restored. A missing helper shows an error rather than loading the page in Qt.
+The extra tab displays a Vela Engine label, title and URL. Scroll with the wheel or drag with the left mouse button. Click a field to type. A click activates on release; dragging across a link does not open it. Basic editing keys and Enter go to the focused WebView. Ctrl+W closes the tab. The tab is not restored. A missing helper shows an error rather than loading the page in Qt.
 
 Input travels over private pipes to a persistent Servo WebView. Use only a trusted binary, synthetic data and trusted local content. This prototype is not a sandbox for untrusted sites. IME composition, clipboard shortcuts and touch gestures are not covered by this input path.
 

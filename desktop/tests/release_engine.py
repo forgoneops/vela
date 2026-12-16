@@ -209,7 +209,8 @@ class Pages(BaseHTTPRequestHandler):
                              b"<script>addEventListener('click',function(){document.body.style.background='rgb(0,100,255)'})</script>")
         else:
             self.wfile.write(b'<title>Engine beta</title>'
-                             b'<style>html,body{margin:0;height:100%;background:rgb(0,160,0)}</style>')
+                             b'<style>html,body{margin:0;height:100%;background:rgb(0,160,0)}</style>'
+                             b'<a href="/form" style="position:fixed;inset:0">Open form</a>')
 
 
 def launch(env_extra):
@@ -248,15 +249,26 @@ with ThreadingHTTPServer(('127.0.0.2', 0), Pages) as server, tempfile.TemporaryD
             cx, cy = vx + vw // 2, vy + vh // 2
             rgb = wait_pixel(cx, cy, lambda c: c[0] > 180 and c[1] < 90 and c[2] < 90)
             print('PASS initial frame rendered red', rgb, flush=True)
+            pid, = helper_pids()
+            link = (vx + vw // 10, vy + vh // 20)
+            # Drag from the link into the body. The next click must still
+            # change /a in this renderer before a real tap can request /b.
+            print('drag', *link, cx, cy, file=pointer.stdin, flush=True)
+            assert pointer.stdout.readline().strip() == 'dragged'
+            time.sleep(.5)
+            assert hits == ['/a'], ('drag activated the link', hits)
+            wait_pixel(cx, cy, lambda c: c[0] > 180 and c[1] < 90 and c[2] < 90)
             click(cx, cy)
             rgb = wait_pixel(cx, cy, lambda c: c[2] > 150 and c[0] < 90)
             print('PASS click turned the live frame blue', rgb, flush=True)
-            click(vx + vw // 10, vy + vh // 20)  # viewport 80,25: the /b link
+            assert hits == ['/a'] and helper_pids() == [pid], hits
+            click(*link)
             find('Engine beta', TAB_ROLE)
             assert hits == ['/a', '/b'], hits
             wait_pixel(cx, cy, lambda c: c[1] > 120 and max(c[0], c[2]) < 90)
             renderer = helper_pids()
-            assert len(renderer) == 1, renderer
+            assert renderer == [pid], renderer
+            print('PASS drag ignored, link tap navigated once in the same renderer', flush=True)
             for action, title in [('Back', 'Engine alpha'), ('Forward', 'Engine beta'), ('Reload', 'Engine beta')]:
                 before_reload = hits.count('/b')
                 x, y, w, h = extents(find('Vela Engine ' + action))
@@ -269,6 +281,40 @@ with ThreadingHTTPServer(('127.0.0.2', 0), Pages) as server, tempfile.TemporaryD
                 find(title, TAB_ROLE)
                 assert helper_pids() == renderer, 'renderer restarted during ' + action
             print('PASS navigation, live title, history and reload', flush=True)
+            before = list(hits)
+            wait_pixel(cx, cy, lambda c: c[1] > 120 and max(c[0], c[2]) < 90)
+            click(cx, cy)
+            find('Form', TAB_ROLE)
+            assert helper_pids() == [pid]
+            x, y, w, h = extents(find(VIEW_NAME))
+            cx, cy = x + w // 2, y + h // 2
+            sample = (cx, y + h // 4)
+            wait_pixel(*sample, lambda c: c[0] > 200 and c[2] < 60)
+            # The first drag must scroll on its own, before any wheel input.
+            print('drag', cx, y + h - 15, cx, y + 15, file=pointer.stdin, flush=True)
+            assert pointer.stdout.readline().strip() == 'dragged'
+            wait_pixel(*sample, lambda c: c[2] > 200 and c[0] < 60, timeout=6)
+            assert hits[len(before):] == ['/form'] and helper_pids() == [pid]
+            print('PASS pointer drag scrolled the page without navigation', flush=True)
+            for steps, channel in [(-24, 0), (24, 2), (-24, 0), (24, 2)]:
+                for _ in range(3):
+                    print(cx, cy, steps, file=pointer.stdin, flush=True)
+                    assert pointer.stdout.readline().strip() == 'scrolled'
+                    time.sleep(.15)
+                wait_pixel(*sample, lambda c: c[channel] > 200 and c[2-channel] < 60, timeout=6)
+            print('PASS wheel down, up and down', flush=True)
+            click(cx, cy)
+            run(['wtype', '-s', '300', 'velx', '-k', 'BackSpace', 'a café', '-s', '100', '-k', 'Return', '-s', '150'])
+            find('Submitted', TAB_ROLE, timeout=8)
+            assert hits[len(before):] == ['/form', '/sent?q=vela+caf%C3%A9'], hits
+            assert helper_pids() == [pid]
+            print('PASS form text, Backspace and Enter in the same renderer', flush=True)
+            for title in ('Form', 'Engine beta'):
+                x, y, w, h = extents(find('Vela Engine Back'))
+                click(x + w // 2, y + h // 2)
+                find(title, TAB_ROLE)
+                assert helper_pids() == [pid]
+            print('PASS drag through form submission and return, helper PID', pid, flush=True)
             # Only stop the direct helper child of this test instance.
             pid, = renderer
             assert proc is not None
@@ -321,27 +367,15 @@ with ThreadingHTTPServer(('127.0.0.2', 0), Pages) as server, tempfile.TemporaryD
         finally:
             stop()
 
+        # Keep coverage for a direct start on a scrollable document as well.
         launch({'VELA_ENGINE_BIN': helper, 'VELA_ENGINE_TAB': base + '/form'})
         try:
             find('Form', TAB_ROLE)
             pid, = helper_pids()
             x, y, w, h = extents(find(VIEW_NAME))
-            cx, cy = x + w // 2, y + h // 2
-            sample = (cx, y + h // 4)
-            wait_pixel(*sample, lambda c: c[0] > 200 and c[2] < 60)
-            for steps, channel in [(24, 2), (-24, 0), (24, 2)]:
-                for _ in range(3):
-                    print(cx, cy, steps, file=pointer.stdin, flush=True)
-                    assert pointer.stdout.readline().strip() == 'scrolled'
-                    time.sleep(.15)
-                wait_pixel(*sample, lambda c: c[channel] > 200 and c[2-channel] < 60, timeout=6)
-            print('PASS wheel down, up and down', flush=True)
-            click(cx, cy)
-            run(['wtype', '-s', '300', 'velx', '-k', 'BackSpace', 'a café', '-s', '100', '-k', 'Return', '-s', '150'])
-            find('Submitted', TAB_ROLE, timeout=8)
-            assert hits[len(before):] == ['/form', '/sent?q=vela+caf%C3%A9'], hits
-            assert helper_pids() == [pid]
-            print('PASS form text, Backspace and Enter in the same renderer', flush=True)
+            wait_pixel(x + w // 2, y + h // 4, lambda c: c[0] > 200 and c[2] < 60)
+            assert hits[len(before):] == ['/form'] and helper_pids() == [pid]
+            print('PASS direct form startup', flush=True)
         finally:
             stop()
         print('PASS live engine tab: render, click, navigation, close, error, opt-in', flush=True)

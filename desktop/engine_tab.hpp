@@ -76,6 +76,32 @@ static int nextTabId() {
 
 class EngineCanvas final : public QWidget {
   QPixmap frame_;
+  QPointF pressPosition_;
+  enum class Gesture { Idle, Pressed, Dragging };
+  Gesture gesture_ = Gesture::Idle;
+  QPoint lastViewport_;
+
+  void advanceDrag(const QPointF &pos) {
+    if (gesture_ == Gesture::Idle ||
+        (gesture_ == Gesture::Pressed && withinTapDistance(pos)))
+      return;
+    gesture_ = Gesture::Dragging;
+    int x = 0, y = 0;
+    if (!mapToViewport(pos, x, y)) {
+      gesture_ = Gesture::Idle;
+      return;
+    }
+    const QPoint delta = lastViewport_ - QPoint(x, y);
+    lastViewport_ = QPoint(x, y);
+    if (!delta.isNull() && onWheel)
+      onWheel(x, y, qBound(-kMaxWheelDelta, delta.x(), kMaxWheelDelta),
+              qBound(-kMaxWheelDelta, delta.y(), kMaxWheelDelta));
+  }
+
+  bool withinTapDistance(const QPointF &pos) const {
+    return (pos - pressPosition_).manhattanLength() < QApplication::startDragDistance();
+  }
+
   QSize logicalViewport_{kInitialViewportWidth, kInitialViewportHeight};
 
   QSize referenceSize() const {
@@ -175,11 +201,14 @@ public:
   }
 
   void setFrame(const QPixmap &pixmap) {
+    if (frame_.size() != pixmap.size())
+      gesture_ = Gesture::Idle;
     frame_ = pixmap;
     update();
   }
 
   void clearFrame() {
+    gesture_ = Gesture::Idle;
     frame_ = QPixmap();
     update();
   }
@@ -205,19 +234,59 @@ protected:
     p.drawText(rect(), Qt::AlignCenter, "Vela Engine · waiting for frame");
   }
 
+  bool event(QEvent *e) override {
+    switch (e->type()) {
+    case QEvent::Wheel:
+    case QEvent::UngrabMouse:
+    case QEvent::WindowDeactivate:
+    case QEvent::FocusOut:
+    case QEvent::Hide:
+    case QEvent::TouchCancel:
+      gesture_ = Gesture::Idle;
+      break;
+    default:
+      break;
+    }
+    return QWidget::event(e);
+  }
+
   void mousePressEvent(QMouseEvent *e) override {
+    gesture_ = Gesture::Idle;
     if (e->button() != Qt::LeftButton) {
       QWidget::mousePressEvent(e);
       return;
     }
     setFocus(Qt::MouseFocusReason);
-    int px = 0;
-    int py = 0;
-    if (!mapToViewport(e->position(), px, py))
-      return;
-    if (onClick)
-      onClick(px, py);
+    pressPosition_ = e->position();
+    if (!frame_.isNull() && mapToViewport(pressPosition_, lastViewport_.rx(), lastViewport_.ry()))
+      gesture_ = Gesture::Pressed;
     e->accept();
+  }
+
+  void mouseMoveEvent(QMouseEvent *e) override {
+    if (gesture_ == Gesture::Idle || !(e->buttons() & Qt::LeftButton)) {
+      gesture_ = Gesture::Idle;
+      QWidget::mouseMoveEvent(e);
+      return;
+    }
+    advanceDrag(e->position());
+    e->accept();
+  }
+
+  void mouseReleaseEvent(QMouseEvent *e) override {
+    if (e->button() != Qt::LeftButton) {
+      QWidget::mouseReleaseEvent(e);
+      return;
+    }
+    // A move may be coalesced away, or the pointer may return after a drag.
+    advanceDrag(e->position());
+    const bool tap = gesture_ == Gesture::Pressed;
+    gesture_ = Gesture::Idle;
+    e->accept();
+    int px = 0, py = 0;
+    if (tap && onClick && QRectF(targetRect()).contains(e->position()) &&
+        mapToViewport(pressPosition_, px, py))
+      onClick(px, py);
   }
 
   void wheelEvent(QWheelEvent *e) override {
@@ -281,6 +350,7 @@ protected:
   }
 
   void resizeEvent(QResizeEvent *e) override {
+    gesture_ = Gesture::Idle;
     QWidget::resizeEvent(e);
     if (onResize)
       onResize(width(), height());

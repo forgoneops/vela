@@ -15,6 +15,8 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 
 ### Vela Engine · experimental
 
+- **Pointer gestures.** On Linux, drag to scroll a local page without following a link under the pointer. A click activates on release. Changing frame dimensions cancels a pending gesture.
+
 - **Frame encoding.** Rebuild the helper with the [optional Cargo settings](engine/README.md#live-tab) to reduce PNG encoding time during development. Regular Qt tabs are unchanged. [#9](https://github.com/forgoneops/vela/pull/9)
 - **Input.** Scroll, edit a text field and submit it with Enter in a local test page. [#7](https://github.com/forgoneops/vela/pull/7)
 - **Recovery.** Restart a failed renderer in the same tab by choice. This reloads the URL without restoring form values, script state or history. [#6](https://github.com/forgoneops/vela/pull/6)
