@@ -579,10 +579,54 @@ public:
 // A single popup stays within the window, even when two menus cannot fit.
 class CompactMenu final : public QListWidget {
   QMenu *root;
+  QAction *category = nullptr;
   QList<QAction *> entries;
+  void back() {
+    if (!category) {
+      close();
+      return;
+    }
+    auto previous = category;
+    populate(root);
+    const int row = entries.indexOf(previous);
+    if (row >= 0)
+      setCurrentRow(row);
+  }
+  void activate(QListWidgetItem *row) {
+    auto action = entries.value(this->row(row));
+    if (!action)
+      back();
+    else if (action->isEnabled() && action->menu())
+      populate(action->menu());
+    else if (action->isEnabled()) {
+      close();
+      QTimer::singleShot(0, action, &QAction::trigger);
+    }
+  }
+  void keyPressEvent(QKeyEvent *event) override {
+    if (event->modifiers() == Qt::NoModifier) {
+      switch (event->key()) {
+      case Qt::Key_Escape:
+      case Qt::Key_Left:
+        back();
+        return;
+      case Qt::Key_Right:
+        if (auto action = entries.value(currentRow()); action && action->menu())
+          activate(currentItem());
+        return;
+      case Qt::Key_Return:
+      case Qt::Key_Space:
+        if (currentItem())
+          activate(currentItem());
+        return;
+      }
+    }
+    QListWidget::keyPressEvent(event);
+  }
   void populate(QMenu *section) {
     clear();
     entries.clear();
+    category = section == root ? nullptr : section->menuAction();
     section->aboutToShow();
     auto append = [&](const QString &title, QAction *action) {
       auto row = new QListWidgetItem(title, this);
@@ -623,22 +667,7 @@ class CompactMenu final : public QListWidget {
                           "background:%3;color:white}")
                       .arg(win->property("ink").toString(), palette.menu, palette.menuHover));
     populate(root);
-    auto activate = [this](QListWidgetItem *row) {
-      auto action = entries.value(this->row(row));
-      if (!action)
-        populate(root);
-      else if (action->menu())
-        populate(action->menu());
-      else if (action->isEnabled()) {
-        close();
-        QTimer::singleShot(0, action, &QAction::trigger);
-      }
-    };
-    connect(this, &QListWidget::itemClicked, this, activate);
-    auto enter = new QShortcut(QKeySequence(Qt::Key_Return), this);
-    connect(enter, &QShortcut::activated, this, [this, activate] { activate(currentItem()); });
-    connect(new QShortcut(QKeySequence(Qt::Key_Escape), this), &QShortcut::activated,
-            this, &QWidget::close);
+    connect(this, &QListWidget::itemClicked, this, &CompactMenu::activate);
   }
 public:
   static void open(QMenu *menu) {
@@ -843,6 +872,7 @@ extern "C" int ui(bool priv, bool smoke) {
   btn("add", "New tab", [] { post(1, 0); });
   auto menu = new QMenu(&w);
   auto mb = btn("menu", "Menu", [menu] {
+    player::leave();
     if (touchMode || win->width() < 720) {
       CompactMenu::open(menu);
       return;
@@ -853,7 +883,10 @@ extern "C" int ui(bool priv, bool smoke) {
         QPoint(anchor->width() - size.width(), anchor->height() + 4)));
   });
   mb->setObjectName("menuButton");
-  Q_UNUSED(mb);
+  auto openMenu = new QAction(&w);
+  openMenu->setShortcuts({QKeySequence("Alt+M"), QKeySequence("F10")});
+  w.addAction(openMenu);
+  QObject::connect(openMenu, &QAction::triggered, mb, &QPushButton::click);
   auto tabMenu = new QMenu("Tabs", menu);
   auto viewMenu = new QMenu("View", menu);
   auto pageMenu = new QMenu("Page tools", menu);
