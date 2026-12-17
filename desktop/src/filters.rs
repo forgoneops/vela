@@ -125,28 +125,44 @@ fn simple(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 const GENERIC: &str = include_str!(concat!(env!("OUT_DIR"), "/generic.txt"));
-fn cosmetic(e: &Engine, url: &str, generic: &str) -> String {
+// The bundled list does not change between pages. simple() is applied once.
+fn accepted_generic() -> &'static [&'static str] {
+    static CACHE: OnceLock<Vec<&'static str>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        GENERIC
+            .lines()
+            .filter(|selector| simple(selector))
+            .collect()
+    })
+}
+fn append_selector(css: &mut String, count: &mut usize, selector: &str) {
+    if *count != 0 {
+        css.push(',');
+    }
+    css.push_str(selector);
+    *count += 1;
+    if *count == 128 {
+        css.push_str("{display:none!important}");
+        *count = 0;
+    }
+}
+// `generic` has already passed simple(). Hide selectors are checked here.
+fn stylesheet<'a>(e: &Engine, url: &str, generic: impl Iterator<Item = &'a str>) -> String {
     let rules = e.url_cosmetic_resources(url);
     let mut css = String::new();
     let mut count = 0;
-    let common = if rules.generichide { "" } else { generic };
-    for selector in rules
-        .hide_selectors
-        .iter()
-        .map(String::as_str)
-        .chain(common.lines())
-    {
+    for selector in rules.hide_selectors.iter().map(String::as_str) {
         if !simple(selector) || rules.exceptions.contains(selector) {
             continue;
         }
-        if count != 0 {
-            css.push(',');
-        }
-        css.push_str(selector);
-        count += 1;
-        if count == 128 {
-            css.push_str("{display:none!important}");
-            count = 0;
+        append_selector(&mut css, &mut count, selector);
+    }
+    if !rules.generichide {
+        for selector in generic {
+            if rules.exceptions.contains(selector) {
+                continue;
+            }
+            append_selector(&mut css, &mut count, selector);
         }
     }
     if count != 0 {
@@ -154,16 +170,22 @@ fn cosmetic(e: &Engine, url: &str, generic: &str) -> String {
     }
     css
 }
+fn cosmetic_cached(e: &Engine, url: &str) -> String {
+    stylesheet(e, url, accepted_generic().iter().copied())
+}
+#[cfg(test)]
+fn cosmetic(e: &Engine, url: &str, generic: &str) -> String {
+    stylesheet(e, url, generic.lines().filter(|selector| simple(selector)))
+}
 /// # Safety
 /// url is a live NUL-terminated buffer; out has cap writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn cosmetic_css(url: *const c_char, out: *mut u8, cap: usize) -> usize {
     std::panic::catch_unwind(|| {
         let Some(e) = engine() else { return 0 };
-        let css = cosmetic(
+        let css = cosmetic_cached(
             e,
             unsafe { CStr::from_ptr(url) }.to_str().unwrap_or_default(),
-            GENERIC,
         );
         if css.len() > cap {
             return 0;
@@ -213,5 +235,32 @@ mod cosmetic_tests {
         for key in [".ad-slot", "#ad_slot", ".ad-slot--inline"] {
             assert!(keys.contains(&key));
         }
+    }
+    fn kept_selectors(css: &str) -> Vec<&str> {
+        css.split("{display:none!important}")
+            .flat_map(|group| group.split(','))
+            .filter(|selector| !selector.is_empty())
+            .collect()
+    }
+    #[test]
+    fn cached_generic_repeats_and_honors_exceptions() {
+        let mut set = adblock::lists::FilterSet::new(false);
+        set.add_filter_list("example.org#@#.ad-slot".to_string(), Default::default());
+        let e = Engine::new_with_filter_set(set);
+        let blocked = "https://example.org/article";
+        let open = "https://example.net/article";
+        assert!(e.url_cosmetic_resources(blocked).hide_selectors.is_empty());
+        assert!(!e.url_cosmetic_resources(blocked).generichide);
+        let first = cosmetic_cached(&e, blocked);
+        let second = cosmetic_cached(&e, blocked);
+        assert_eq!(first, second);
+        assert_eq!(first, cosmetic(&e, blocked, GENERIC));
+        assert!(!kept_selectors(&first).contains(&".ad-slot"));
+        let shown = cosmetic_cached(&e, open);
+        assert_eq!(shown, cosmetic_cached(&e, open));
+        assert_eq!(shown, cosmetic(&e, open, GENERIC));
+        assert!(kept_selectors(&shown).contains(&".ad-slot"));
+        let bundled = engine().unwrap();
+        assert!(cosmetic_cached(bundled, "http://127.0.0.1:8080/article").is_empty());
     }
 }

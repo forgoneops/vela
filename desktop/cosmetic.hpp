@@ -6,16 +6,17 @@ static void stylePage(QWebEngineView *v) {
   const auto site = Protection::origin(url);
   if (site.isEmpty() || !guard->enabled || guard->paused(site))
     return;
-  QByteArray css(1048576, Qt::Uninitialized);
+  // One UI-thread buffer. Size stays at the 1 MiB cap; only `length` bytes are injected.
+  static QByteArray css(1048576, Qt::Uninitialized);
   auto length =
       cosmetic_css(url.toEncoded().constData(),
                    reinterpret_cast<unsigned char *>(css.data()), css.size());
   if (!length)
     return;
-  css.resize(length);
+  const auto sheet =
+      QString::fromLatin1(css.constData(), static_cast<qsizetype>(length));
   const auto args =
-      QJsonDocument(QJsonArray{site, QString::fromUtf8(url.toEncoded()),
-                               QString::fromLatin1(css)})
+      QJsonDocument(QJsonArray{site, QString::fromUtf8(url.toEncoded()), sheet})
           .toJson(QJsonDocument::Compact);
   v->page()->runJavaScript(QStringLiteral(R"JS((([origin,url,css])=>{
  if(document.contentType!=='text/html'||location.origin!==origin||location.href!==new URL(url).href)return;
