@@ -8,6 +8,7 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 
 ### Desktop
 
+- **Phone width preview.** Press Ctrl+Alt+M in a web tab to center the page at up to 390 logical pixels without reloading it. Press again to restore the full width. This does not emulate a phone.
 - **Menu and themes.** Browse actions by task, navigate categories in one panel on narrow screens and switch between [four themes](README.md#themes). Regular windows remember the selection. Private changes are temporary. [#11](https://github.com/forgoneops/vela/pull/11)
 - **Fast scrolling.** [Scroll Guard](README.md#fast-scrolling) can reduce blank tiles in regular tabs by limiting large vertical jumps. It is off by default and reduces the distance covered per gesture. [#8](https://github.com/forgoneops/vela/pull/8)
 - **New tab.** The Miami skyline now has a full-color lighthouse, sunset and reflections on the water. [#3](https://github.com/forgoneops/vela/pull/3)
