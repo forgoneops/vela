@@ -18,6 +18,10 @@ static bool leave(bool notify) {
   active = false;
   auto v = owner;
   owner.clear();
+  if (v) {
+    v->setProperty("videoFullscreen", false);
+    syncPhoneWidth(v);
+  }
   if (notice) {
     notice->hide();
     notice->deleteLater();
@@ -54,6 +58,8 @@ static void request(QWebEngineView *v, QWebEngineFullScreenRequest r) {
   }
   active = true;
   owner = v;
+  v->setProperty("videoFullscreen", true);
+  syncPhoneWidth(v);
   previous = win->windowState();
   conceal(navBar);
   conceal(marksBar);

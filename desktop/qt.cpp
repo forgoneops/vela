@@ -78,6 +78,25 @@ static bool leave(bool notify = true);
 #include "library.hpp"
 #include "markdown.hpp"
 #include "network_privacy.hpp"
+// Keep the real page, zoom and profile. Only the space available to the
+// embedded web surface changes, so CSS breakpoints see the new viewport.
+static void syncPhoneWidth(QWebEngineView *v) {
+  const int extra = v->property("phoneWidth").toBool() &&
+                            !v->property("videoFullscreen").toBool()
+                        ? qMax(0, v->width() - 390)
+                        : 0;
+  const QMargins margins(extra / 2, 0, extra - extra / 2, 0);
+  if (v->contentsMargins() != margins)
+    v->setContentsMargins(margins);
+}
+class BrowserView final : public QWebEngineView {
+public:
+  using QWebEngineView::QWebEngineView;
+  void resizeEvent(QResizeEvent *event) override {
+    QWebEngineView::resizeEvent(event);
+    syncPhoneWidth(this);
+  }
+};
 #include "player.hpp"
 static void tabName(QWidget *page) {
   int j = tabs->indexOf(page);
@@ -321,7 +340,7 @@ extern "C" void action(int c, int i, const char *text) {
           !engineTab::isEngineTab(tabs->widget(j)))
         replace = j;
   if (c == 1 || replace >= 0) {
-    auto v = new QWebEngineView(profile, tabs);
+    auto v = new BrowserView(profile, tabs);
     siteZoom::watch(v);
     for (auto action : {QWebEnginePage::Back, QWebEnginePage::Forward})
       QObject::connect(v->pageAction(action), &QAction::changed, v, [v] {
@@ -932,6 +951,14 @@ extern "C" int ui(bool priv, bool smoke) {
     item(pageMenu, "Share tab with local AI…", "Ctrl+Alt+A",
          [] { insight::open(false); });
   item(viewMenu, "Split view", "Ctrl+Alt+S", toggleSplit);
+  auto phoneWidth = item(viewMenu, "Phone width preview", "Ctrl+Alt+M", [](bool on) {
+    player::leave();
+    if (auto v = view()) {
+      v->setProperty("phoneWidth", on);
+      syncPhoneWidth(v);
+    }
+  });
+  phoneWidth->setCheckable(true);
   if (!priv)
     item(libraryMenu, "Workspaces…", "Ctrl+Alt+W", manageSpaces);
   auto protection = privacyMenu->addAction("Block ads and trackers");
@@ -1098,6 +1125,8 @@ extern "C" int ui(bool priv, bool smoke) {
   auto updateTools = [=] {
     auto v = view();
     auto eng = currentEngineTab();
+    phoneWidth->setEnabled(v != nullptr);
+    phoneWidth->setChecked(v && v->property("phoneWidth").toBool());
     backTool->setEnabled((v && v->history()->canGoBack()) ||
                          (eng && eng->isRunning()));
     forwardTool->setEnabled((v && v->history()->canGoForward()) ||
