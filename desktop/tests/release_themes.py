@@ -23,6 +23,15 @@ def chrome(expected):
     raise AssertionError((expected, actual))
 
 
+def keys(*names):
+    # Keep one virtual keyboard attached while the Wayland popup owns focus.
+    args = ['wtype', '-s', '180']
+    for name in names:
+        args.extend(['-M', 'alt', '-k', 'm', '-m', 'alt'] if name == 'Alt+M' else ['-k', name])
+        args.extend(['-s', '180'])
+    sp.run(args, check=True)
+
+
 def click(x, y):
     w, h = screen().size
     print(round(x * 1280 / w), round(y * 800 / h), file=seat.stdin, flush=True)
@@ -47,6 +56,14 @@ with sp.Popen([sys.argv[2], '--click'], stdin=sp.PIPE, stdout=sp.PIPE, text=True
                 click(180, 532)
                 chrome(orchid)
                 print('PASS persisted theme and compact menu navigation')
+                # Themes is the penultimate root entry. Back must restore its
+                # selection so Right reopens it without another search.
+                keys('Alt+M', 'End', 'Up', 'Right', 'Down', 'Escape',
+                     'Right', 'Left', 'Return', 'End', 'Return')
+                chrome(signal)
+                keys('F10', 'Escape', 'F10', 'End', 'Up', 'Right', 'Down', 'Return')
+                chrome(miami)
+                print('PASS keyboard menu, category return and selection')
             else:
                 for index, color in [(3, signal), (2, orchid), (0, miami), (1, neon)]:
                     click(1258, 25)
