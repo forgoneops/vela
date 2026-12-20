@@ -32,6 +32,13 @@ int main(int argc, char **argv) {
     QPainter painter(&pdf);
     painter.drawText(100, 100, "Test");
   }
+  auto copy = root.filePath("copy.pdf");
+  auto alias = root.filePath("alias.pdf");
+  if (!documents::detail::saveNew(copy, "first") ||
+      documents::detail::saveNew(copy, "overwrite") ||
+      !QFile::link(copy, alias) || documents::detail::saveNew(alias, "overwrite")) return 1;
+  QFile check(copy);
+  if (!check.open(QIODevice::ReadOnly) || check.readAll() != "first") return 1;
   documents::DropButton drop;
   drop.show();
   QMimeData mime;

@@ -42,6 +42,7 @@ inline QString choose(QWidget *parent, bool save) {
   dialog.setDirectory(QDir::homePath());
   dialog.setHistory({});
   if (save) {
+    dialog.setOption(QFileDialog::DontConfirmOverwrite);
     dialog.setDefaultSuffix("pdf");
     dialog.selectFile("copy.pdf");
   }
@@ -51,6 +52,30 @@ inline QString choose(QWidget *parent, bool save) {
   dialog.setDirectory(QDir::homePath());
   dialog.setHistory({});
   return path;
+}
+
+// Publish only complete copies and never replace a file or follow a destination link.
+inline bool saveNew(const QString &path, const QByteArray &bytes) {
+  const QFileInfo target(path);
+  if (!local(path) || !target.isAbsolute() || target.fileName().isEmpty()) return false;
+  const int dir = ::open(QFile::encodeName(target.absolutePath()).constData(),
+                         O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+  if (dir < 0) return false;
+  const int fd = ::openat(dir, ".", O_TMPFILE | O_WRONLY | O_CLOEXEC, 0600);
+  bool saved = false;
+  if (fd >= 0) {
+    QFile file;
+    if (file.open(fd, QIODevice::WriteOnly, QFileDevice::DontCloseHandle) &&
+        file.write(bytes) == bytes.size() && file.flush() && ::fsync(fd) == 0) {
+      const QByteArray source = "/proc/self/fd/" + QByteArray::number(fd);
+      saved = ::linkat(AT_FDCWD, source.constData(), dir,
+                       QFile::encodeName(target.fileName()).constData(), AT_SYMLINK_FOLLOW) == 0;
+    }
+    file.close();
+    ::close(fd);
+  }
+  ::close(dir);
+  return saved;
 }
 
 class Reader final : public QDialog {
@@ -175,15 +200,8 @@ class Reader final : public QDialog {
     const QString path = choose(this, true);
     if (path.isEmpty())
       return;
-    QFileInfo info(path);
-    QSaveFile file(path);
-    file.setDirectWriteFallback(false);
-    if (!local(path) || info.isSymLink() || (info.exists() && !info.isFile()) ||
-        !file.open(QIODevice::WriteOnly) ||
-        !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
-        file.write(bytes) != bytes.size() ||
-        !file.commit())
-      warn(this, "Could not save the PDF copy.");
+    if (!saveNew(path, bytes))
+      warn(this, "Could not save. Choose a new file name in a writable folder.");
   }
 
   bool eventFilter(QObject *object, QEvent *event) override {
