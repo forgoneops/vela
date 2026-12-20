@@ -24,7 +24,7 @@ done
 
 ## Menu and themes
 
-Run `/usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_resources.py "$PWD/target/release/vela"` from `desktop/` with AT-SPI and wtype. Repeat with `--narrow` after the binary path. The synthetic session checks live renderer readings, unloaded pages, selection across refreshes and freeze/resume without reloading. The time to the resumed animation-frame beacon includes accessibility and loopback overhead, not just rendering.
+Run `/usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_resources.py "$PWD/target/release/vela"` from `desktop/` with AT-SPI and wtype. Repeat with `--narrow` after the binary path. Compile `c++ -std=c++20 -fPIC tests/no_auto_sleep.cpp $(pkg-config --cflags --libs Qt6Core) -o "$out/noauto"` and append `--no-auto "$out/noauto"` to check manual freeze with the idle timer disabled. The synthetic session checks live renderer readings, unloaded pages, selection across refreshes and freeze/resume without reloading. The time to the resumed animation-frame beacon includes accessibility and loopback overhead, not just rendering.
 
 For the PDF reader, run `/usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_documents.py "$PWD/target/release/vela"` from `desktop/` with Ghostscript, Pillow and AT-SPI. Repeat with `--private` after the binary path. The local fixture verifies page colors, search highlight, zoom, copy bytes, cancellation and a completed download. Compile `c++ -std=c++20 -fPIC tests/document_errors.cpp $(pkg-config --cflags --libs Qt6Pdf Qt6Widgets) -o "$out/errors"` and run `QT_QPA_PLATFORM=offscreen timeout 20 "$out/errors"` with qpdf installed for rejection and synthetic drop checks.
 

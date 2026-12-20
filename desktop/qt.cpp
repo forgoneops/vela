@@ -257,6 +257,10 @@ static void updateIdlePages(bool reset = false) {
     if (!idle) {
       idle = new QTimer(pg);
       idle->setObjectName("velaIdle");
+      QObject::connect(pg, &QWebEnginePage::lifecycleStateChanged, pg, [pg](State state) {
+        if (state != State::Frozen)
+          pg->setProperty("velaManualFreeze", false);
+      });
       idle->setSingleShot(true);
       idle->setTimerType(Qt::PreciseTimer);
       auto freeze = [v, pg, idle] {
@@ -273,7 +277,8 @@ static void updateIdlePages(bool reset = false) {
     }
     if (v == view() || seconds <= 0) {
       idle->stop();
-      if (pg->lifecycleState() == State::Frozen)
+      if (pg->lifecycleState() == State::Frozen &&
+          (v == view() || !pg->property("velaManualFreeze").toBool()))
         pg->setLifecycleState(State::Active);
     } else if (pg->lifecycleState() == State::Active &&
                (reset || !idle->isActive()))

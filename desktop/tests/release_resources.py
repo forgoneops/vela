@@ -61,6 +61,10 @@ with ThreadingHTTPServer(('127.0.0.1',0),Page) as srv:
     base=f'http://127.0.0.1:{srv.server_port}/'
     session.write_text(json.dumps(dict(clean=False,active=0,pages=[dict(url=base+p,group=g,pinned=p=='start') for p,g in [('start',''),('alpha','Research'),('beta','Research'),('other','Personal')]])))
     if '--narrow' in sys.argv:subprocess.run(['swaymsg','output HEADLESS-1 mode 420x800'],check=True)
+    if '--no-auto' in sys.argv:
+        config=Path(os.environ['XDG_CONFIG_HOME'])/'Vela'
+        config.mkdir(parents=True,exist_ok=True)
+        subprocess.run([sys.argv[sys.argv.index('--no-auto')+1],str(config/'appearance.ini')],check=True)
     proc=subprocess.Popen([sys.argv[1]],env=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1'))
     try:
         wait('Restore tabs',True);wait('Pinned: Daily planner')
@@ -85,7 +89,10 @@ with ThreadingHTTPServer(('127.0.0.1',0),Page) as srv:
             if '(frozen)' in cells()[1]:break
             time.sleep(.12)
         assert '(frozen)' in cells()[1],cells()
-        assert not resumed,resumed
+        keys('-k','Escape');keys('-M','ctrl','-k','t','-m','ctrl')
+        keys('-M','shift','-k','Escape','-m','shift');wait('Tab resources')
+        keys('-M','ctrl','-k','Home','-m','ctrl')
+        assert '(frozen)' in cells()[1] and not resumed,(cells(),resumed)
         start=time.monotonic()
         wait('Switch to tab',True);wait('Pinned: Daily planner')
         for _ in range(35):

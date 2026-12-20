@@ -144,7 +144,8 @@ static void syncLook(bool write = false, bool resetZoom = false) {
   for (int j = 0; j < tabs->count(); j++)
     if (auto v = qobject_cast<QWebEngineView *>(tabs->widget(j))) {
 
-      if (number("sleep", 60) == 0)
+      if (number("sleep", 60) == 0 &&
+          !v->page()->property("velaManualFreeze").toBool())
         v->page()->setLifecycleState(QWebEnginePage::LifecycleState::Active);
     }
 }

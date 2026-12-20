@@ -112,6 +112,7 @@ static void open(QWidget *parent) {
   };
   QObject::connect(freeze, &QPushButton::clicked, &dialog, [&] {
     if (auto page = eligible()) {
+      page->setProperty("velaManualFreeze", true);
       page->setLifecycleState(State::Frozen);
       updateButton();
       table.setFocus();
