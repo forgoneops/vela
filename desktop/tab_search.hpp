@@ -192,7 +192,6 @@ static void open() {
     QLabel prompt("Group name");
     QLineEdit field;
     field.setAccessibleName(prompt.text());
-    field.setMaxLength(64);
     if (mixed)
       field.setPlaceholderText("Multiple groups");
     else
@@ -208,7 +207,11 @@ static void open() {
     form.addWidget(&prompt);
     form.addWidget(&field);
     form.addWidget(&actions);
-    auto validate = [&] { apply->setEnabled(!field.text().trimmed().isEmpty()); };
+    auto validate = [&] {
+      const auto name = field.text().trimmed();
+      prompt.setText(name.size() > 64 ? "Group name too long (limit: 64)" : "Group name");
+      apply->setEnabled(!name.isEmpty() && name.size() <= 64);
+    };
     QObject::connect(&field, &QLineEdit::textChanged, &dialog, validate);
     validate();
     QObject::connect(&actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
