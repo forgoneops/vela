@@ -51,33 +51,6 @@ inline QString choose(QWidget *parent, bool save) {
   return path;
 }
 
-// Qt can accept an empty user password. Conservatively reject the PDF
-// /Encrypt name too, including names with hexadecimal escapes.
-inline bool encryptionMarker(QByteArrayView data) {
-  constexpr QByteArrayView name("Encrypt", 7);
-  for (qsizetype i = 0; (i = data.indexOf('/', i)) >= 0; ++i) {
-    qsizetype pos = i + 1;
-    bool match = true;
-    for (unsigned char c : name) {
-      if (pos < data.size() && data[pos] == char(c)) {
-        ++pos;
-      } else if (pos + 2 < data.size() && data[pos] == '#' &&
-                 data[pos + 1] == '0' + (c >> 4) &&
-                 QChar::fromLatin1(data[pos + 2]).toLower() ==
-                     QChar::fromLatin1("0123456789abcdef"[c & 15])) {
-        pos += 3;
-      } else {
-        match = false;
-        break;
-      }
-    }
-    if (match && (pos == data.size() ||
-                  QByteArrayView("\0\t\n\f\r ()<>[]{}/%", 16).contains(data[pos])))
-      return true;
-  }
-  return false;
-}
-
 class Reader final : public QDialog {
   QPdfDocument &pdf;
   const QByteArray &bytes;
@@ -371,8 +344,7 @@ static void readSnapshot(QWidget *parent, const QByteArray &snapshot) {
   QPdfDocument pdf;
   pdf.load(&buffer);
   if (pdf.error() == QPdfDocument::Error::IncorrectPassword ||
-      pdf.error() == QPdfDocument::Error::UnsupportedSecurityScheme ||
-      detail::encryptionMarker(snapshot))
+      pdf.error() == QPdfDocument::Error::UnsupportedSecurityScheme)
     return detail::warn(parent, "Encrypted PDFs are not supported.");
   if (pdf.status() != QPdfDocument::Status::Ready || pdf.pageCount() < 1)
     return detail::warn(parent, "Invalid or unsupported PDF file.");
@@ -398,8 +370,12 @@ extern "C" int vela_pdf_snapshot() {
   QApplication app(argc, argv);
   QFile input;
   if (!input.open(stdin, QIODevice::ReadOnly)) return 1;
-  QByteArray bytes = input.read(limit + 1);
-  if (bytes.size() > limit || !bytes.startsWith("%PDF-")) return 1;
+  QDataStream header(&input);
+  quint64 expected = 0;
+  header >> expected;
+  if (header.status() != QDataStream::Ok || expected < 5 || expected > limit) return 1;
+  QByteArray bytes = input.read(qint64(expected) + 1);
+  if (bytes.size() != qint64(expected) || !bytes.startsWith("%PDF-")) return 1;
   readSnapshot(nullptr, bytes);
   return 0;
 }

@@ -275,7 +275,9 @@ unsafe extern "C" fn launch_pdf(data: *const u8, len: usize) -> bool {
     std::thread::Builder::new()
         .spawn(move || {
             if let Some(mut pipe) = child.stdin.take() {
-                if pipe.write_all(&bytes).is_err() {
+                if pipe.write_all(&(len as u64).to_be_bytes()).is_err()
+                    || pipe.write_all(&bytes).is_err()
+                {
                     eprintln!("PDF reader stopped before receiving the document");
                 }
             }

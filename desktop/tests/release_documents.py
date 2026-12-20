@@ -65,6 +65,11 @@ sp.run(['gs','-q','-dSAFER','-dBATCH','-dNOPAUSE','-sDEVICE=pdfwrite',
 /Helvetica findfont 26 scalefont setfont
 0 0 1 setrgbcolor clippath fill 0 setgray 80 500 moveto (Needle) show showpage
 """)
+data = source.read_bytes()
+assert sp.run([sys.argv[1], '--pdf-snapshot'], input=(len(data)+1).to_bytes(8, 'big') + data,
+              timeout=6).returncode == 1
+print('PASS rejected short transfer even with a complete PDF payload')
+source.write_bytes(data + b'\n% /Encrypt is plain text in a comment\n')
 red, blue = (255,0,0), (0,0,255)
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
