@@ -328,32 +328,52 @@ static QByteArray identity(const QString &path) {
 }
 
 static void showSnapshot(QWidget *parent, const QByteArray &snapshot);
-static void open(QWidget *parent, const QString &path, QByteArray expected = {}) {
+struct Input { QByteArray bytes; QString error; };
+static Input fetch(const QString &path, const QByteArray &expected) {
   if (!detail::local(path) || !QFileInfo(path).isFile())
-    return detail::warn(parent, "Choose a readable, regular local PDF file.");
+    return { {}, "Choose a readable, regular local PDF file." };
   const int fd = ::open(QFile::encodeName(path).constData(),
                         O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY);
   QFile source;
   if (fd < 0 || !source.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
     if (fd >= 0) ::close(fd);
-    return detail::warn(parent, "Could not open this PDF. Choose a regular file, not a link.");
+    return { {}, "Could not open this PDF. Choose a regular file, not a link." };
   }
   struct stat state {};
   if (::fstat(fd, &state) || !S_ISREG(state.st_mode) ||
       (!expected.isEmpty() && expected != identity(state)))
-    return detail::warn(parent, "The file changed. Choose it again with Open PDF.");
+    return { {}, "The file changed. Choose it again with Open PDF." };
   const qint64 length = source.size();
   if (length > limit)
-    return detail::warn(parent, "PDF files must be at most 64 MiB.");
+    return { {}, "PDF files must be at most 64 MiB." };
   const QByteArray snapshot = source.read(std::max<qint64>(0, length) + 1);
   if (length <= 0 || snapshot.size() != length || source.error() != QFile::NoError ||
       !snapshot.startsWith("%PDF-"))
-    return detail::warn(parent, "Invalid, unreadable or changed PDF file.");
+    return { {}, "Invalid, unreadable or changed PDF file." };
   struct stat after {};
   if (::fstat(fd, &after) || identity(state) != identity(after))
-    return detail::warn(parent, "The file changed while reading it.");
+    return { {}, "The file changed while reading it." };
   source.close();
-  showSnapshot(parent, snapshot);
+  return {snapshot, {}};
+}
+
+static void open(QWidget *parent, const QString &path, QByteArray expected = {}) {
+  auto deliver = [parent](const Input &input) {
+    if (!input.error.isEmpty()) return detail::warn(parent, input.error);
+    showSnapshot(parent, input.bytes);
+  };
+#ifdef VELA_PDF_TEST
+  deliver(fetch(path, expected));
+#else
+  static QPointer<QThread> loading;
+  if (loading) return detail::warn(parent, "Another PDF is still loading.");
+  auto input = std::make_shared<Input>();
+  auto worker = QThread::create([input, path, expected] { *input = fetch(path, expected); });
+  loading = worker;
+  QObject::connect(worker, &QThread::finished, parent, [input, deliver] { deliver(*input); });
+  QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  worker->start();
+#endif
 }
 
 static void readSnapshot(QWidget *parent, const QByteArray &snapshot) {
@@ -381,7 +401,7 @@ extern "C" bool launch_pdf(const char *, size_t, bool);
 extern "C" bool pdf_failed();
 static void showSnapshot(QWidget *parent, const QByteArray &snapshot) {
   if (!launch_pdf(snapshot.constData(), snapshot.size(), profile->isOffTheRecord()))
-    detail::warn(parent, "Could not start the PDF reader.");
+    detail::warn(parent, "Could not start the PDF reader. Close a reader if three are open.");
 }
 
 extern "C" int vela_pdf_snapshot() {
@@ -389,6 +409,7 @@ extern "C" int vela_pdf_snapshot() {
   char name[] = "vela-pdf";
   char *argv[] = {name, nullptr};
   QApplication app(argc, argv);
+  if (::prctl(PR_SET_DUMPABLE, 0) != 0) return 1;
   QFile input;
   if (!input.open(stdin, QIODevice::ReadOnly)) return 1;
   QDataStream header(&input);

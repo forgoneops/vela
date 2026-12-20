@@ -270,10 +270,24 @@ unsafe extern "C" fn launch_pdf(data: *const u8, len: usize, private: bool) -> b
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READERS: AtomicUsize = AtomicUsize::new(0);
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            READERS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    if READERS.fetch_add(1, Ordering::Relaxed) >= 3 {
+        READERS.fetch_sub(1, Ordering::Relaxed);
+        return false;
+    }
+    let slot = Slot;
     // The caller owns a QByteArray for the duration of this call only.
     let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
     std::thread::Builder::new()
         .spawn(move || {
+            let _slot = slot;
             let failed = || PDF_FAILURE.store(true, std::sync::atomic::Ordering::Relaxed);
             let Ok(mut child) = Command::new(exe)
                 .arg("--pdf-snapshot")
