@@ -9,6 +9,8 @@
 #include <utility>
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace documents {
@@ -313,17 +315,38 @@ public:
 };
 } // namespace detail
 
-static void open(QWidget *parent, const QString &path) {
-  constexpr qint64 limit = 64LL * 1024 * 1024;
-  QFile source(path);
-  if (!detail::local(path) || !QFileInfo(path).isFile() ||
-      !source.open(QIODevice::ReadOnly))
+constexpr qint64 limit = 64LL * 1024 * 1024;
+
+// Record metadata once when the download finishes, not when it is selected.
+static QByteArray identity(const struct stat &s) {
+  return QByteArray::number(qulonglong(s.st_dev)) + ':' +
+         QByteArray::number(qulonglong(s.st_ino)) + ':' +
+         QByteArray::number(qlonglong(s.st_size)) + ':' +
+         QByteArray::number(qlonglong(s.st_ctim.tv_sec)) + ':' +
+         QByteArray::number(qlonglong(s.st_ctim.tv_nsec));
+}
+static QByteArray identity(const QString &path) {
+  struct stat s {};
+  if (::lstat(QFile::encodeName(path).constData(), &s) || !S_ISREG(s.st_mode))
+    return {};
+  return identity(s);
+}
+
+static void showSnapshot(QWidget *parent, const QByteArray &snapshot);
+static void open(QWidget *parent, const QString &path, QByteArray expected = {}) {
+  if (!detail::local(path) || !QFileInfo(path).isFile())
     return detail::warn(parent, "Choose a readable, regular local PDF file.");
-#ifdef Q_OS_UNIX
+  const int fd = ::open(QFile::encodeName(path).constData(),
+                        O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY);
+  QFile source;
+  if (fd < 0 || !source.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+    if (fd >= 0) ::close(fd);
+    return detail::warn(parent, "Could not open this PDF. Choose a regular file, not a link.");
+  }
   struct stat state {};
-  if (::fstat(source.handle(), &state) != 0 || !S_ISREG(state.st_mode))
-    return detail::warn(parent, "Only regular files are supported.");
-#endif
+  if (::fstat(fd, &state) || !S_ISREG(state.st_mode) ||
+      (!expected.isEmpty() && expected != identity(state)))
+    return detail::warn(parent, "The file changed. Choose it again with Open PDF.");
   const qint64 length = source.size();
   if (length > limit)
     return detail::warn(parent, "PDF files must be at most 64 MiB.");
@@ -331,8 +354,14 @@ static void open(QWidget *parent, const QString &path) {
   if (length <= 0 || snapshot.size() != length || source.error() != QFile::NoError ||
       !snapshot.startsWith("%PDF-"))
     return detail::warn(parent, "Invalid, unreadable or changed PDF file.");
+  struct stat after {};
+  if (::fstat(fd, &after) || identity(state) != identity(after))
+    return detail::warn(parent, "The file changed while reading it.");
   source.close();
+  showSnapshot(parent, snapshot);
+}
 
+static void readSnapshot(QWidget *parent, const QByteArray &snapshot) {
   QBuffer buffer;
   buffer.setData(snapshot);
   if (!buffer.open(QIODevice::ReadOnly))
@@ -348,6 +377,40 @@ static void open(QWidget *parent, const QString &path) {
   detail::Reader reader(parent, pdf, snapshot);
   reader.exec();
 }
+
+#ifdef VELA_PDF_TEST
+static void showSnapshot(QWidget *parent, const QByteArray &snapshot) {
+  readSnapshot(parent, snapshot);
+}
+#else
+// The reader receives only bytes on stdin, not a path or a browser session.
+static void showSnapshot(QWidget *parent, const QByteArray &snapshot) {
+  auto child = new QProcess(qApp);
+  child->setProcessChannelMode(QProcess::ForwardedChannels);
+  QObject::connect(child, &QProcess::finished, child, &QObject::deleteLater);
+  QObject::connect(child, &QProcess::errorOccurred, child, [child, owner = QPointer<QWidget>(parent)](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart) child->deleteLater();
+    if (owner && !QCoreApplication::closingDown())
+      detail::warn(owner, "The PDF reader could not finish.");
+  });
+  child->start(QCoreApplication::applicationFilePath(), {"--pdf-snapshot"});
+  child->write(snapshot);
+  child->closeWriteChannel();
+}
+
+extern "C" int vela_pdf_snapshot() {
+  int argc = 1;
+  char name[] = "vela-pdf";
+  char *argv[] = {name, nullptr};
+  QApplication app(argc, argv);
+  QFile input;
+  if (!input.open(stdin, QIODevice::ReadOnly)) return 1;
+  QByteArray bytes = input.read(limit + 1);
+  if (bytes.size() > limit || !bytes.startsWith("%PDF-")) return 1;
+  readSnapshot(nullptr, bytes);
+  return 0;
+}
+#endif
 
 // Accept files only on this dedicated surface, never over a web page.
 class DropButton final : public QPushButton {

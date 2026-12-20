@@ -13,6 +13,7 @@ use url::Url;
 extern "C" {
     fn register_font(data: *const u8, size: usize);
     fn ui(private: bool, smoke: bool) -> i32;
+    fn vela_pdf_snapshot() -> i32;
     fn action(code: i32, id: i32, text: *const c_char);
 }
 fn send(c: i32, i: i32, s: &str) {
@@ -270,6 +271,7 @@ fn main() {
             println!("Vela {} (Qt WebEngine)", env!("CARGO_PKG_VERSION"));
             return;
         }
+        Some("--pdf-snapshot") => std::process::exit(unsafe { vela_pdf_snapshot() }),
         Some("agent") => agent::run(),
         _ => {}
     }

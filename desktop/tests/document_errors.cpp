@@ -1,3 +1,4 @@
+#define VELA_PDF_TEST
 #include "../documents.hpp"
 #include <QtGui/QPdfWriter>
 

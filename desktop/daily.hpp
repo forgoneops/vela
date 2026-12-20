@@ -342,8 +342,12 @@ static void setupDownloads() {
   };
   QObject::connect(preview, &QPushButton::clicked, downloads, [=] {
     auto d = current();
-    if (d && d->state() == Request::DownloadCompleted)
-      documents::open(downloads, QDir(d->downloadDirectory()).filePath(d->downloadFileName()));
+    if (d && d->state() == Request::DownloadCompleted) {
+      auto stamp = d->property("pdfStamp").toByteArray();
+      if (stamp.isEmpty())
+        return documents::detail::warn(downloads, "File unavailable. Choose it again with Open PDF.");
+      documents::open(downloads, QDir(d->downloadDirectory()).filePath(d->downloadFileName()), stamp);
+    }
   });
   sync();
   QObject::connect(items, &QListWidget::currentRowChanged, downloads, sync);
@@ -391,6 +395,8 @@ static void setupDownloads() {
           QString status;
           switch (d->state()) {
           case Request::DownloadCompleted:
+            if (!d->property("pdfStamp").isValid())
+              d->setProperty("pdfStamp", documents::identity(path));
             status = "Complete";
             break;
           case Request::DownloadCancelled:

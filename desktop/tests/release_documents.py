@@ -3,6 +3,7 @@ from display_guard import require_isolated_display
 require_isolated_display()
 
 import io
+import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,14 +31,28 @@ def capture():
     return Image.open(io.BytesIO(data)).convert('RGB')
 
 
+def windows(node):
+    if node.get('name') == 'PDF reader' and node.get('pid') != app.pid:
+        yield node
+    for child in node.get('nodes', []) + node.get('floating_nodes', []):
+        yield from windows(child)
+
+
 def check(color):
     for _ in range(35):
-        image = capture()
+        tree = json.loads(sp.check_output(['swaymsg','-t','get_tree','-r']))
+        reader = next(windows(tree), None)
+        if not reader:
+            time.sleep(.12)
+            continue
+        rect = reader['rect']
+        x,y = rect['x'],rect['y']
+        image = capture().crop((x,y,x+rect['width'],y+rect['height']))
         center = image.getpixel((image.width//2, image.height//2))
         if all(abs(a-b)<10 for a,b in zip(center, color)):
             return image
         time.sleep(.12)
-    raise AssertionError((center, color))
+    raise AssertionError(('reader pixel', color, reader and reader['rect']))
 
 
 root = Path.home()
@@ -63,6 +78,11 @@ class Fixture(BaseHTTPRequestHandler):
             data = b'<a autofocus href="/article.pdf" download>Download</a>'
         self.end_headers()
         self.wfile.write(data)
+
+
+def labels(node):
+    return (node.get_name() or '') + ' '.join(labels(node.get_child_at_index(i))
+                                              for i in range(node.get_child_count()))
 
 
 def preview_button(node):
@@ -111,7 +131,17 @@ try:
     else:
         raise AssertionError('No completed PDF download to preview')
     check(red)
-    print('PASS linked download and explicit preview')
+    keys('-k','Escape');time.sleep(.4)
+    changed = root/'replacement.pdf'
+    changed.write_bytes(source.read_bytes())
+    changed.replace(root/'linked.pdf')
+    assert preview_button(Atspi.get_desktop(0))
+    time.sleep(.5)
+    tree = json.loads(sp.check_output(['swaymsg','-t','get_tree','-r']))
+    assert not list(windows(tree))
+    assert 'The file changed.' in labels(Atspi.get_desktop(0))
+    keys('-k','Escape')
+    print('PASS linked download, explicit preview, replacement rejected')
 finally:
     app.terminate();app.wait(timeout=8)
     server.shutdown();server.server_close()
