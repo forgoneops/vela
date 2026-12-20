@@ -43,6 +43,20 @@ def keys(*args):subprocess.run(['wtype','-s','180',*args],check=True);time.sleep
 def search():
     keys('-M','ctrl','-M','shift','-k','a','-m','shift','-m','ctrl');wait('Search tabs')
 def type_text(s):keys('-M','ctrl','-k','a','-m','ctrl','-s','80',s)
+def groups(alpha, beta, other='Personal'):
+    expected = {'start':'', 'alpha':alpha, 'beta':beta, 'other':other}
+    for _ in range(50):
+        data = json.loads(session.read_text())
+        actual = {p['url'].rsplit('/',1)[1]:p['group'] for p in data['pages']}
+        if actual == expected and len(data['pages']) == len(expected):
+            active('/start')
+            assert hits == ['/start'], hits
+            print('PASS saved groups without loading background tabs', actual)
+            return
+        time.sleep(.1)
+    raise AssertionError((expected, actual))
+
+
 def active(path):
     for _ in range(50):
         data=json.loads(session.read_text());pages=data['pages']
@@ -69,6 +83,22 @@ with ThreadingHTTPServer(('127.0.0.1',0),Page) as srv:
         wait('Unpin', True);wait('No matching tabs')
         type_text('is:unloaded');wait('3 matching tabs')
         type_text('is:grouped personal');wait('1 matching tab')
+        type_text('is:unloaded Research');wait('2 matching tabs')
+        wait('Group all…', True);wait('Group 2 tabs');keys('-k','Escape')
+        wait('2 matching tabs');groups('Research', 'Research')
+        wait('Group all…', True);wait('Group 2 tabs');type_text('Planning');keys('-k','Return')
+        wait('No matching tabs');groups('Planning', 'Planning')
+        type_text('alpha');wait('Group…', True);wait('Group tab');type_text('Personal');keys('-k','Return')
+        groups('Personal', 'Planning')
+        type_text('is:unloaded');wait('Group all…', True);wait('Group 3 tabs')
+        keys('-k','Return');wait('Group 3 tabs')  # Blank must never ungroup implicitly.
+        wait('Ungroup', True)
+        groups('', '', '')
+        type_text('is:ungrouped is:unloaded');wait('3 matching tabs')
+        type_text('notpresent');wait('No matching tabs')
+        wait('Undo', True);groups('Personal', 'Planning')
+        type_text('is:unloaded');wait('Group all…', True);wait('Group 3 tabs')
+        type_text('Research');keys('-k','Return');groups('Research', 'Research', 'Research')
         type_text('is:muted');wait('No matching tabs')
         type_text('notpresent');wait('No matching tabs');keys('-k','Return');wait('No matching tabs');keys('-k','Escape');active('/start')
         assert hits==['/start'],hits;print('PASS no speculative page loads')
