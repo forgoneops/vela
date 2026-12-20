@@ -8,6 +8,7 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 
 ### Desktop
 
+- **Offline PDF reader.** Open a local document with Ctrl+O, preview a completed PDF download or drop one file in Downloads. Search text, change pages, zoom and save a copy. Requires Qt PDF. Files over 64 MiB and PDFs requiring a password are not supported.
 - **Tab groups.** In tab search, group one result or all matching browser tabs without opening them. Ungroup explicitly, find ungrouped tabs with `is:ungrouped`, or undo the last group change before closing search.
 - **Tab search.** Filter by pinned, unloaded, grouped, muted or recently audible tabs. Pin or unpin a result without loading it, or mute a background web tab without switching to it.
 - **Keyboard menu.** Press Alt+M or F10 to open the browser menu. In the compact menu, Right opens a category and Left or Escape returns to the same entry. Escape at the top closes the menu.

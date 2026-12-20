@@ -13,6 +13,7 @@ use url::Url;
 extern "C" {
     fn register_font(data: *const u8, size: usize);
     fn ui(private: bool, smoke: bool) -> i32;
+    fn vela_pdf_snapshot() -> i32;
     fn action(code: i32, id: i32, text: *const c_char);
 }
 fn send(c: i32, i: i32, s: &str) {
@@ -250,6 +251,68 @@ unsafe extern "C" fn coast_bytes(length: *mut usize) -> *const u8 {
     *length = ART.len();
     ART.as_ptr()
 }
+static PDF_FAILURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[no_mangle]
+extern "C" fn pdf_failed() -> bool {
+    PDF_FAILURE.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+// Pass a snapshot, never a document path. Start the supervising thread first
+// so every successfully spawned child has a waiter.
+#[no_mangle]
+unsafe extern "C" fn launch_pdf(data: *const u8, len: usize, private: bool) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if data.is_null() || len == 0 || len > 64 * 1024 * 1024 {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READERS: AtomicUsize = AtomicUsize::new(0);
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            READERS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    if READERS.fetch_add(1, Ordering::Relaxed) >= 3 {
+        READERS.fetch_sub(1, Ordering::Relaxed);
+        return false;
+    }
+    let slot = Slot;
+    // The caller owns a QByteArray for the duration of this call only.
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _slot = slot;
+            let failed = || PDF_FAILURE.store(true, std::sync::atomic::Ordering::Relaxed);
+            let Ok(mut child) = Command::new(exe)
+                .arg("--pdf-snapshot")
+                .stdin(Stdio::piped())
+                .spawn()
+            else {
+                return failed();
+            };
+            if let Some(mut pipe) = child.stdin.take() {
+                let owner = if private { std::process::id() } else { 0 };
+                if pipe.write_all(&owner.to_be_bytes()).is_err()
+                    || pipe.write_all(&(len as u64).to_be_bytes()).is_err()
+                    || pipe.write_all(&bytes).is_err()
+                {
+                    failed();
+                }
+            }
+            drop(bytes);
+            if !child.wait().is_ok_and(|s| s.success()) {
+                failed();
+            }
+        })
+        .is_ok()
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -270,6 +333,7 @@ fn main() {
             println!("Vela {} (Qt WebEngine)", env!("CARGO_PKG_VERSION"));
             return;
         }
+        Some("--pdf-snapshot") => std::process::exit(unsafe { vela_pdf_snapshot() }),
         Some("agent") => agent::run(),
         _ => {}
     }

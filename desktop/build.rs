@@ -75,7 +75,9 @@ fn main() {
     println!("cargo:rerun-if-changed=home.hpp");
     println!("cargo:rerun-if-changed=tests/browser.hpp");
     println!("cargo:rerun-if-changed=vault.cpp");
+    println!("cargo:rerun-if-changed=documents.hpp");
     let mut native = cc::Build::new();
+    native.includes(pkg_config::probe_library("Qt6Pdf").unwrap().include_paths);
     if std::env::var_os("CARGO_FEATURE_UI_TESTS").is_some() {
         native
             .includes(pkg_config::probe_library("Qt6Test").unwrap().include_paths)
@@ -97,6 +99,7 @@ fn main() {
         .file("qt.cpp")
         .file("agent.cpp")
         .compile("qt");
+    pkg_config::probe_library("Qt6Pdf").unwrap();
     pkg_config::probe_library("Qt6WebEngineWidgets").unwrap();
     println!("cargo:rerun-if-changed=qt.cpp");
 }

@@ -319,6 +319,12 @@ static void setupDownloads() {
        clear = new FacetButton("Clear finished");
   for (auto b : {pause, cancel, folder, clear})
     actions->addWidget(b);
+  auto preview = new FacetButton("Preview PDF");
+  preview->setToolTip("Read the local file at the saved path, not a verified server copy");
+  col->addWidget(preview);
+  auto drop = new documents::DropButton;
+  col->addWidget(drop);
+  QObject::connect(drop, &QPushButton::clicked, downloads, [] { documents::pick(downloads); });
   auto current = []() -> Request * {
     auto row = items->currentItem();
     return row ? row->data(Qt::UserRole).value<QPointer<Request>>().data()
@@ -331,7 +337,19 @@ static void setupDownloads() {
     pause->setText(active && d->isPaused() ? "Resume" : "Pause");
     cancel->setEnabled(active);
     folder->setEnabled(d && d->state() == Request::DownloadCompleted);
+    preview->setEnabled(d && d->state() == Request::DownloadCompleted &&
+                        (d->mimeType() == "application/pdf" ||
+                         d->downloadFileName().endsWith(".pdf", Qt::CaseInsensitive)));
   };
+  QObject::connect(preview, &QPushButton::clicked, downloads, [=] {
+    auto d = current();
+    if (d && d->state() == Request::DownloadCompleted) {
+      auto stamp = d->property("pdfStamp").toByteArray();
+      if (stamp.isEmpty())
+        return documents::detail::warn(downloads, "File unavailable. Choose it again with Open PDF.");
+      documents::open(downloads, QDir(d->downloadDirectory()).filePath(d->downloadFileName()), stamp);
+    }
+  });
   sync();
   QObject::connect(items, &QListWidget::currentRowChanged, downloads, sync);
   QObject::connect(pause, &QPushButton::clicked, downloads, [=] {
@@ -378,6 +396,8 @@ static void setupDownloads() {
           QString status;
           switch (d->state()) {
           case Request::DownloadCompleted:
+            if (!d->property("pdfStamp").isValid())
+              d->setProperty("pdfStamp", documents::identity(path));
             status = "Complete";
             break;
           case Request::DownloadCancelled:
