@@ -1,5 +1,15 @@
 #pragma once
+namespace daily {
+static void changed();
+}
 namespace tabSearch {
+struct GroupChange {
+  QPointer<QWidget> page;
+  QString before, after;
+};
+static bool canGroup(QWidget *page) {
+  return page && tabs->indexOf(page) >= 0 && !engineTab::isEngineTab(page);
+}
 class SearchField final : public QLineEdit {
 public:
   QListWidget *results = nullptr;
@@ -53,7 +63,17 @@ static void open() {
     tools.addWidget(button);
   }
   layout.addLayout(&tools);
-  for (QString name : {"Pinned", "Unloaded", "Grouped", "Muted", "Audio"}) {
+  QHBoxLayout groups;
+  QPushButton groupOne("Group…"), groupAll("Group all…"), undo("Undo");
+  groupAll.setToolTip("Change the group of all matching browser tabs");
+  undo.setToolTip("Undo the last group change in this search");
+  undo.setEnabled(false);
+  for (auto button : {&groupOne, &groupAll, &undo}) {
+    button->setAutoDefault(false);
+    groups.addWidget(button);
+  }
+  layout.addLayout(&groups);
+  for (QString name : {"Pinned", "Unloaded", "Grouped", "Ungrouped", "Muted", "Audio"}) {
     auto token = "is:" + name.toLower();
     filters.addAction(name, &box, [&, token] {
       auto terms = input.text().simplified().split(' ', Qt::SkipEmptyParts);
@@ -71,6 +91,7 @@ static void open() {
   auto buttons = [&] {
     auto page = selected();
     auto web = qobject_cast<QWebEngineView *>(page);
+    groupOne.setEnabled(canGroup(page));
     pin.setEnabled(page && !engineTab::isEngineTab(page));
     pin.setText(page && page->property("pinned").toBool() ? "Unpin" : "Pin");
     mute.setEnabled(web != nullptr);
@@ -113,6 +134,7 @@ static void open() {
             if (term == "is:pinned") return w->property("pinned").toBool();
             if (term == "is:unloaded") return w->property("pendingUrl").isValid();
             if (term == "is:grouped") return !group.isEmpty();
+            if (term == "is:ungrouped") return group.isEmpty();
             if (term == "is:muted") return v && v->page()->isAudioMuted();
             if (term == "is:audio")
               return v && !v->page()->isAudioMuted() && v->page()->recentlyAudible();
@@ -122,6 +144,7 @@ static void open() {
       pages.append(w);
       new QListWidgetItem(tabs->tabIcon(i), text, &list);
     }
+    groupAll.setEnabled(std::any_of(pages.cbegin(), pages.cend(), canGroup));
     int n = list.count();
     if (n)
       list.setCurrentRow(qMax(0, int(pages.indexOf(previous))));
@@ -142,6 +165,87 @@ static void open() {
       web->page()->setAudioMuted(!web->page()->isAudioMuted());
     update();
     input.setFocus();
+  });
+  QList<GroupChange> history;
+  auto finishGrouping = [&] {
+    undo.setEnabled(!history.isEmpty());
+    daily::changed();
+    refreshRail();
+    update();
+    input.setFocus();
+  };
+  auto assign = [&](bool all) {
+    QList<GroupChange> targets;
+    for (auto page : pages) {
+      if (canGroup(page) && (all || page == selected()))
+        targets.append({page, page->property("group").toString(), {}});
+    }
+    if (targets.isEmpty())
+      return;
+    const auto initial = targets.first().before;
+    const bool mixed = std::any_of(targets.cbegin(), targets.cend(),
+        [&](const GroupChange &item) { return item.before != initial; });
+    QDialog dialog(&box);
+    dialog.setWindowTitle(targets.size() == 1 ? "Group tab" :
+                          QString("Group %1 tabs").arg(targets.size()));
+    QVBoxLayout form(&dialog);
+    QLabel prompt("Group name");
+    QLineEdit field;
+    field.setAccessibleName(prompt.text());
+    if (mixed)
+      field.setPlaceholderText("Multiple groups");
+    else
+      field.setText(initial);
+    field.selectAll();
+    QDialogButtonBox actions(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    auto apply = actions.button(QDialogButtonBox::Ok);
+    apply->setText("Apply");
+    apply->setDefault(true);
+    auto remove = actions.addButton("Ungroup", QDialogButtonBox::DestructiveRole);
+    remove->setAutoDefault(false);
+    remove->setEnabled(mixed || !initial.isEmpty());
+    form.addWidget(&prompt);
+    form.addWidget(&field);
+    form.addWidget(&actions);
+    auto validate = [&] {
+      const auto name = field.text().trimmed();
+      prompt.setText(name.size() > 64 ? "Group name too long (limit: 64)" : "Group name");
+      apply->setEnabled(!name.isEmpty() && name.size() <= 64);
+    };
+    QObject::connect(&field, &QLineEdit::textChanged, &dialog, validate);
+    validate();
+    QObject::connect(&actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(&actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(remove, &QPushButton::clicked, &dialog, [&] {
+      field.clear();
+      dialog.accept();
+    });
+    const bool accepted = dialog.exec() == QDialog::Accepted;
+    input.setFocus();
+    if (!accepted)
+      return;
+    const auto name = field.text().trimmed();
+    QList<GroupChange> changed;
+    for (auto item : targets) {
+      if (!canGroup(item.page) || item.before == name ||
+          item.page->property("group").toString() != item.before)
+        continue;
+      item.after = name;
+      item.page->setProperty("group", name);
+      changed.append(item);
+    }
+    if (!changed.isEmpty())
+      history = changed;
+    finishGrouping();
+  };
+  QObject::connect(&groupOne, &QPushButton::clicked, &box, [&] { assign(false); });
+  QObject::connect(&groupAll, &QPushButton::clicked, &box, [&] { assign(true); });
+  QObject::connect(&undo, &QPushButton::clicked, &box, [&] {
+    for (const auto &item : history)
+      if (canGroup(item.page) && item.page->property("group").toString() == item.after)
+        item.page->setProperty("group", item.before);
+    history.clear();
+    finishGrouping();
   });
   auto choose = [&] {
     if (list.currentItem())
