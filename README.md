@@ -9,6 +9,8 @@
 
 Vela lets you search a restored session without loading every page. Press **Ctrl+Shift+A**, type part of a title or tab group, and select the page you want. The other sleeping tabs stay asleep.
 
+Use **Filter** or combine a search with `is:pinned`, `is:unloaded`, `is:grouped`, `is:muted` or `is:audio` (recently audible and not muted). For example, `research is:unloaded` finds matching restored tabs that have not loaded yet. Use the arrow keys to highlight a result. **Pin** and **Mute** act on that result without switching tabs. Mute is available only for loaded web tabs. Press Enter to switch or Escape to leave.
+
 The **0.1.0-beta.1** desktop build uses the Chromium-based Qt WebEngine. [Vela Engine](engine/README.md), our experimental fork of Servo, also powers an [opt-in development tab](engine/README.md#live-tab) for local test pages. The goal is to keep browsing responsive on older laptops. We haven't published comparative performance results yet.
 
 ## Themes
