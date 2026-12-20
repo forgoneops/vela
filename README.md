@@ -39,7 +39,7 @@ If blank rectangles flash while scrolling quickly in regular tabs, close Vela an
 
 ### Dependencies
 
-Tested on Linux x86_64 with Wayland and Qt WebEngine 6.140.0. Use a current Rust toolchain with Cargo, a C++20 compiler, pkg-config, libsecret, Qt 6 WebEngine Widgets and WebP support. On Arch Linux the relevant packages are `git`, `rust`, `base-devel`, `libsecret`, `qt6-webengine` and `qt6-imageformats`.
+Tested on Linux x86_64 with Wayland and Qt WebEngine 6.140.0. Use a current Rust toolchain with Cargo, a C++20 compiler, pkg-config, libsecret, Qt 6 WebEngine Widgets, Qt PDF and WebP support. On Arch Linux the relevant packages are `git`, `rust`, `base-devel`, `libsecret`, `qt6-webengine` and `qt6-imageformats`.
 
 ```sh
 git clone https://github.com/forgoneops/vela.git
@@ -50,6 +50,12 @@ target/release/vela --private
 ```
 
 Run `target/release/vela --help` for startup options. For a first look, use a separate test account. Without `--private`, Vela uses its local library and Qt WebEngine profile. Back up your data before importing anything. Importing a profile does not sync devices.
+
+## Read a PDF offline
+
+Press **Ctrl+O** to open a local PDF. For links, download the file first, then select **Preview PDF** in Downloads. You can also drop one local PDF on **Open or drop a PDF here** in Downloads. The reader opens in a separate dialog, not a browsing tab. It does not activate PDF links or send files to a conversion service.
+
+Use Page Up and Page Down to turn pages, Ctrl+F and Enter to find text and advance through matches, and the zoom and Fit controls to resize the page. Ctrl+Shift+S saves an unchanged copy. Escape closes the reader. Text search requires a text layer and stops at 10,000 hits. The reader accepts local files up to 64 MiB, rejects password-protected files and may reject files containing encryption markers. Page rendering is capped at 4096 pixels per side and 8 megapixels. Qt PDF runs in the desktop process; use trusted files.
 
 ## Try it
 

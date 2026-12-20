@@ -319,6 +319,11 @@ static void setupDownloads() {
        clear = new FacetButton("Clear finished");
   for (auto b : {pause, cancel, folder, clear})
     actions->addWidget(b);
+  auto preview = new FacetButton("Preview PDF");
+  col->addWidget(preview);
+  auto drop = new documents::DropButton;
+  col->addWidget(drop);
+  QObject::connect(drop, &QPushButton::clicked, downloads, [] { documents::pick(downloads); });
   auto current = []() -> Request * {
     auto row = items->currentItem();
     return row ? row->data(Qt::UserRole).value<QPointer<Request>>().data()
@@ -331,7 +336,15 @@ static void setupDownloads() {
     pause->setText(active && d->isPaused() ? "Resume" : "Pause");
     cancel->setEnabled(active);
     folder->setEnabled(d && d->state() == Request::DownloadCompleted);
+    preview->setEnabled(d && d->state() == Request::DownloadCompleted &&
+                        (d->mimeType() == "application/pdf" ||
+                         d->downloadFileName().endsWith(".pdf", Qt::CaseInsensitive)));
   };
+  QObject::connect(preview, &QPushButton::clicked, downloads, [=] {
+    auto d = current();
+    if (d && d->state() == Request::DownloadCompleted)
+      documents::open(downloads, QDir(d->downloadDirectory()).filePath(d->downloadFileName()));
+  });
   sync();
   QObject::connect(items, &QListWidget::currentRowChanged, downloads, sync);
   QObject::connect(pause, &QPushButton::clicked, downloads, [=] {

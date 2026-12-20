@@ -24,6 +24,8 @@ done
 
 ## Menu and themes
 
+For the PDF reader, run `/usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_documents.py "$PWD/target/release/vela"` from `desktop/` with Ghostscript, Pillow and AT-SPI. Repeat with `--private` after the binary path. The local fixture verifies page colors, search highlight, zoom, copy bytes, cancellation and a completed download. Compile `c++ -std=c++20 -fPIC tests/document_errors.cpp $(pkg-config --cflags --libs Qt6Pdf Qt6Widgets) -o "$out/errors"` and run `QT_QPA_PLATFORM=offscreen timeout 20 "$out/errors"` with qpdf installed for rejection and synthetic drop checks.
+
 Build the [virtual pointer](../engine/README.md#what-changes-in-the-engine) first. From `desktop/`, run `/usr/bin/python3 tests/headless.py /usr/bin/python3 tests/release_themes.py "$PWD/target/release/vela" "$out/seat"`. The test uses the default desktop layout, checks all four theme palettes, then restarts in a 390 × 844 touch layout to check persistence, back navigation and theme selection. It uses a virtual pointer, not a physical touchscreen.
 
 ## Long-page scrolling

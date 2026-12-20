@@ -70,6 +70,7 @@ static void orderPins();
 namespace player {
 static bool leave(bool notify = true);
 }
+#include "documents.hpp"
 #include "daily.hpp"
 #include "extensions.hpp"
 #include "findbar.hpp"
@@ -905,6 +906,7 @@ extern "C" int ui(bool priv, bool smoke) {
   player::setup();
   daily::shortcuts();
   item(pageMenu, "Save page as Markdown…", "Ctrl+Shift+M", markdown::save);
+  item(pageMenu, "Open PDF…", "Ctrl+O", [] { documents::pick(win); });
   item(pageMenu, "Save page as PDF…", "Ctrl+P", daily::exportPdf);
   item(tabMenu, "Duplicate tab", "Ctrl+Shift+K", [] {
     if (currentEngineTab())
