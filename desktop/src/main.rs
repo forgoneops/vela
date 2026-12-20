@@ -251,10 +251,17 @@ unsafe extern "C" fn coast_bytes(length: *mut usize) -> *const u8 {
     *length = ART.len();
     ART.as_ptr()
 }
-// Pass a snapshot, never a document path, to an independent reader. Reap
-// finished children while browsing; closing the browser must not kill a save.
+static PDF_FAILURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[no_mangle]
-unsafe extern "C" fn launch_pdf(data: *const u8, len: usize) -> bool {
+extern "C" fn pdf_failed() -> bool {
+    PDF_FAILURE.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+// Pass a snapshot, never a document path. Start the supervising thread first
+// so every successfully spawned child has a waiter.
+#[no_mangle]
+unsafe extern "C" fn launch_pdf(data: *const u8, len: usize, private: bool) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
     if data.is_null() || len == 0 || len > 64 * 1024 * 1024 {
@@ -263,26 +270,31 @@ unsafe extern "C" fn launch_pdf(data: *const u8, len: usize) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let Ok(mut child) = Command::new(exe)
-        .arg("--pdf-snapshot")
-        .stdin(Stdio::piped())
-        .spawn()
-    else {
-        return false;
-    };
     // The caller owns a QByteArray for the duration of this call only.
     let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
     std::thread::Builder::new()
         .spawn(move || {
+            let failed = || PDF_FAILURE.store(true, std::sync::atomic::Ordering::Relaxed);
+            let Ok(mut child) = Command::new(exe)
+                .arg("--pdf-snapshot")
+                .stdin(Stdio::piped())
+                .spawn()
+            else {
+                return failed();
+            };
             if let Some(mut pipe) = child.stdin.take() {
-                if pipe.write_all(&(len as u64).to_be_bytes()).is_err()
+                let owner = if private { std::process::id() } else { 0 };
+                if pipe.write_all(&owner.to_be_bytes()).is_err()
+                    || pipe.write_all(&(len as u64).to_be_bytes()).is_err()
                     || pipe.write_all(&bytes).is_err()
                 {
-                    eprintln!("PDF reader stopped before receiving the document");
+                    failed();
                 }
             }
             drop(bytes);
-            let _ = child.wait();
+            if !child.wait().is_ok_and(|s| s.success()) {
+                failed();
+            }
         })
         .is_ok()
 }

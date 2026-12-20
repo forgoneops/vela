@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/prctl.h>
+#include <csignal>
 #endif
 
 namespace documents {
@@ -357,9 +359,10 @@ static void showSnapshot(QWidget *parent, const QByteArray &snapshot) {
   readSnapshot(parent, snapshot);
 }
 #else
-extern "C" bool launch_pdf(const char *, size_t);
+extern "C" bool launch_pdf(const char *, size_t, bool);
+extern "C" bool pdf_failed();
 static void showSnapshot(QWidget *parent, const QByteArray &snapshot) {
-  if (!launch_pdf(snapshot.constData(), snapshot.size()))
+  if (!launch_pdf(snapshot.constData(), snapshot.size(), profile->isOffTheRecord()))
     detail::warn(parent, "Could not start the PDF reader.");
 }
 
@@ -372,7 +375,12 @@ extern "C" int vela_pdf_snapshot() {
   if (!input.open(stdin, QIODevice::ReadOnly)) return 1;
   QDataStream header(&input);
   quint64 expected = 0;
-  header >> expected;
+  quint32 owner = 0;
+  header >> owner >> expected;
+  // Private readers must close even if PDF rendering blocks the event loop.
+  // The launching thread remains alive in wait() until this reader exits.
+  if (owner && (::prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || quint32(::getppid()) != owner))
+    return 1;
   if (header.status() != QDataStream::Ok || expected < 5 || expected > limit) return 1;
   QByteArray bytes = input.read(qint64(expected) + 1);
   if (bytes.size() != qint64(expected) || !bytes.startsWith("%PDF-")) return 1;

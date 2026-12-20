@@ -708,6 +708,12 @@ extern "C" int ui(bool priv, bool smoke) {
   p->setPersistentPermissionsPolicy(
       QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
   QMainWindow w;
+  QTimer pdfErrors;
+  QObject::connect(&pdfErrors, &QTimer::timeout, &w, [&w] {
+    if (documents::pdf_failed())
+      w.statusBar()->showMessage("PDF reader stopped unexpectedly", 6000);
+  });
+  pdfErrors.start(1000);
   win = &w;
   pendingCacheClear();
   w.setWindowIcon(sail());

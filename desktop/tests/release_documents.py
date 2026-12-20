@@ -66,7 +66,7 @@ sp.run(['gs','-q','-dSAFER','-dBATCH','-dNOPAUSE','-sDEVICE=pdfwrite',
 0 0 1 setrgbcolor clippath fill 0 setgray 80 500 moveto (Needle) show showpage
 """)
 data = source.read_bytes()
-assert sp.run([sys.argv[1], '--pdf-snapshot'], input=(len(data)+1).to_bytes(8, 'big') + data,
+assert sp.run([sys.argv[1], '--pdf-snapshot'], input=bytes(4) + (len(data)+1).to_bytes(8, 'big') + data,
               timeout=6).returncode == 1
 print('PASS rejected short transfer even with a complete PDF payload')
 source.write_bytes(data + b'\n% /Encrypt is plain text in a comment\n')
@@ -148,6 +148,16 @@ try:
     assert 'The file changed.' in labels(Atspi.get_desktop(0))
     keys('-k','Escape')
     print('PASS linked download, explicit preview, replacement rejected')
+    if '--private' in sys.argv:
+        keys('-k','Escape');ctrl('o');keys('article.pdf','-s','200','-k','Return')
+        check(red)
+        app.terminate();app.wait(timeout=6)
+        for _ in range(25):
+            tree = json.loads(sp.check_output(['swaymsg','-t','get_tree','-r']))
+            if not list(windows(tree)):break
+            time.sleep(.15)
+        assert not list(windows(tree))
+        print('PASS private reader closed with browser')
 finally:
     app.terminate();app.wait(timeout=8)
     server.shutdown();server.server_close()
