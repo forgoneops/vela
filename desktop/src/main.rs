@@ -251,6 +251,40 @@ unsafe extern "C" fn coast_bytes(length: *mut usize) -> *const u8 {
     *length = ART.len();
     ART.as_ptr()
 }
+// Pass a snapshot, never a document path, to an independent reader. Reap
+// finished children while browsing; closing the browser must not kill a save.
+#[no_mangle]
+unsafe extern "C" fn launch_pdf(data: *const u8, len: usize) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if data.is_null() || len == 0 || len > 64 * 1024 * 1024 {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Ok(mut child) = Command::new(exe)
+        .arg("--pdf-snapshot")
+        .stdin(Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    // The caller owns a QByteArray for the duration of this call only.
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+    std::thread::Builder::new()
+        .spawn(move || {
+            if let Some(mut pipe) = child.stdin.take() {
+                if pipe.write_all(&bytes).is_err() {
+                    eprintln!("PDF reader stopped before receiving the document");
+                }
+            }
+            drop(bytes);
+            let _ = child.wait();
+        })
+        .is_ok()
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {

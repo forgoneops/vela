@@ -320,6 +320,7 @@ static void setupDownloads() {
   for (auto b : {pause, cancel, folder, clear})
     actions->addWidget(b);
   auto preview = new FacetButton("Preview PDF");
+  preview->setToolTip("Read the local file at the saved path, not a verified server copy");
   col->addWidget(preview);
   auto drop = new documents::DropButton;
   col->addWidget(drop);

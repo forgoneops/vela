@@ -53,7 +53,7 @@ Run `target/release/vela --help` for startup options. For a first look, use a se
 
 ## Read a PDF offline
 
-Press **Ctrl+O** to open a local PDF. For links, download the file first, then select **Preview PDF** in Downloads. You can also drop one local PDF on **Open or drop a PDF here** in Downloads. The reader opens in a separate dialog, not a browsing tab. It does not activate PDF links or send files to a conversion service.
+Press **Ctrl+O** to open a local PDF. For links, download the file first, then select **Preview PDF** in Downloads. You can also drop one local PDF on **Open or drop a PDF here** in Downloads. Preview reads the local file, not a verified copy of the server response. Vela checks for changes since it recorded completion. The reader opens in a separate window, not a browsing tab. It does not activate PDF links or send files to a conversion service.
 
 Use Page Up and Page Down to turn pages, Ctrl+F and Enter to find text and advance through matches, and the zoom and Fit controls to resize the page. Ctrl+Shift+S saves an unchanged copy. Escape closes the reader. Text search requires a text layer and stops at 10,000 hits. The reader accepts local files up to 64 MiB, rejects password-protected files and may reject files containing encryption markers. Page rendering is capped at 4096 pixels per side and 8 megapixels. Qt PDF runs in a separate process, not a security sandbox. Use trusted files.
 

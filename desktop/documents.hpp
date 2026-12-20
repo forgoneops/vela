@@ -204,7 +204,9 @@ class Reader final : public QDialog {
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
     if (!local(path) || info.isSymLink() || (info.exists() && !info.isFile()) ||
-        !file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() ||
+        !file.open(QIODevice::WriteOnly) ||
+        !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+        file.write(bytes) != bytes.size() ||
         !file.commit())
       warn(this, "Could not save the PDF copy.");
   }
@@ -383,19 +385,10 @@ static void showSnapshot(QWidget *parent, const QByteArray &snapshot) {
   readSnapshot(parent, snapshot);
 }
 #else
-// The reader receives only bytes on stdin, not a path or a browser session.
+extern "C" bool launch_pdf(const char *, size_t);
 static void showSnapshot(QWidget *parent, const QByteArray &snapshot) {
-  auto child = new QProcess(qApp);
-  child->setProcessChannelMode(QProcess::ForwardedChannels);
-  QObject::connect(child, &QProcess::finished, child, &QObject::deleteLater);
-  QObject::connect(child, &QProcess::errorOccurred, child, [child, owner = QPointer<QWidget>(parent)](QProcess::ProcessError error) {
-    if (error == QProcess::FailedToStart) child->deleteLater();
-    if (owner && !QCoreApplication::closingDown())
-      detail::warn(owner, "The PDF reader could not finish.");
-  });
-  child->start(QCoreApplication::applicationFilePath(), {"--pdf-snapshot"});
-  child->write(snapshot);
-  child->closeWriteChannel();
+  if (!launch_pdf(snapshot.constData(), snapshot.size()))
+    detail::warn(parent, "Could not start the PDF reader.");
 }
 
 extern "C" int vela_pdf_snapshot() {

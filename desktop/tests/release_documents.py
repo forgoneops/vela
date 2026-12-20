@@ -116,6 +116,7 @@ try:
         if copy.exists():break
         time.sleep(.1)
     assert copy.read_bytes()==source.read_bytes()
+    assert copy.stat().st_mode & 0o077 == 0
     keys('-k','Escape')
     time.sleep(.4)
     for path in root.rglob('*'):
