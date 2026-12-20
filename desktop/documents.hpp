@@ -365,6 +365,10 @@ static void open(QWidget *parent, const QString &path, QByteArray expected = {})
 #ifdef VELA_PDF_TEST
   deliver(fetch(path, expected));
 #else
+  // Private document bytes also pass through this browser process. Keep
+  // crash dumps disabled for its remaining lifetime, including freed buffers.
+  if (profile->isOffTheRecord() && ::prctl(PR_SET_DUMPABLE, 0) != 0)
+    return detail::warn(parent, "Cannot protect the private PDF snapshot.");
   static QPointer<QThread> loading;
   if (loading) return detail::warn(parent, "Another PDF is still loading.");
   auto input = std::make_shared<Input>();
