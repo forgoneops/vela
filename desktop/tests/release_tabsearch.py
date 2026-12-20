@@ -59,10 +59,25 @@ with ThreadingHTTPServer(('127.0.0.1',0),Page) as srv:
     try:
         wait('Restore tabs',True);wait('Pinned: Daily planner');search();type_text('rEsEaRch');wait('2 matching tabs')
         if len(sys.argv)>2:subprocess.run(['grim',sys.argv[2]],check=True)
+        # Manage an unloaded result without switching to it or fetching it.
+        keys('-k','Tab','-s','120','-k','Tab','-s','120','-k','Space','-s','260','-k','Down','-s','100','-k','Return')
+        wait('No matching tabs')  # No Research tabs are pinned yet.
+        type_text('research');wait('2 matching tabs');keys('-k','Down')
+        wait('Pin', True);wait('Unpin');active('/start')
+        type_text('is:pinned');wait('2 matching tabs')
+        type_text('is:pinned is:unloaded Research beta');wait('1 matching tab')
+        wait('Unpin', True);wait('No matching tabs')
+        type_text('is:unloaded');wait('3 matching tabs')
+        type_text('is:grouped personal');wait('1 matching tab')
+        type_text('is:muted');wait('No matching tabs')
         type_text('notpresent');wait('No matching tabs');keys('-k','Return');wait('No matching tabs');keys('-k','Escape');active('/start')
         assert hits==['/start'],hits;print('PASS no speculative page loads')
-        search();type_text('research');keys('-k','Down','-k','Return');wait('Budget overview');active('/beta')
-        search();type_text('planner daily');wait('1 matching tab');keys('-k','Return');active('/start')
+        search();type_text('beta research');keys('-k','Return');wait('Budget overview');active('/beta')
+        search();type_text('planner daily');wait('Mute', True)
+        type_text('is:muted');wait('1 matching tab');active('/beta')
+        wait('Unmute', True);wait('No matching tabs')
+        type_text('is:audio');wait('No matching tabs')
+        type_text('planner daily');wait('1 matching tab');keys('-k','Return');active('/start')
         search();type_text('beta research');wait('1 matching tab');keys('-k','Return');active('/beta')
         assert hits==['/start','/beta'],hits;print('PASS only the selected sleeping page loaded')
     finally:

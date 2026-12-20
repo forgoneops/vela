@@ -8,6 +8,7 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 
 ### Desktop
 
+- **Tab search.** Filter by pinned, unloaded, grouped, muted or recently audible tabs. Pin or unpin a result without loading it, or mute a background web tab without switching to it.
 - **Keyboard menu.** Press Alt+M or F10 to open the browser menu. In the compact menu, Right opens a category and Left or Escape returns to the same entry. Escape at the top closes the menu.
 - **Phone width preview.** Press Ctrl+Alt+M in a web tab to center the page at up to 390 logical pixels without reloading it. Press again to restore the full width. This does not emulate a phone.
 - **Menu and themes.** Browse actions by task, navigate categories in one panel on narrow screens and switch between [four themes](README.md#themes). Regular windows remember the selection. Private changes are temporary. [#11](https://github.com/forgoneops/vela/pull/11)
