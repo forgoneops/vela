@@ -75,6 +75,7 @@ fn main() {
     println!("cargo:rerun-if-changed=home.hpp");
     println!("cargo:rerun-if-changed=tests/browser.hpp");
     println!("cargo:rerun-if-changed=vault.cpp");
+    println!("cargo:rerun-if-changed=resources.hpp");
     println!("cargo:rerun-if-changed=documents.hpp");
     let mut native = cc::Build::new();
     native.includes(pkg_config::probe_library("Qt6Pdf").unwrap().include_paths);

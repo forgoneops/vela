@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='vela-display-') as name:
         outputs=json.loads(subprocess.check_output(['swaymsg','-t','get_outputs','-r'],env=env))
         if [o['name'] for o in outputs]!=['HEADLESS-1']: raise SystemExit('Refusing non-headless display')
         print('Isolated display: HEADLESS-1',flush=True)
-        if any(s.endswith(('settings.py','release_addons.py','restore_bench.py','release_tabsearch.py','release_network.py','release_markdown.py','release_night.py','release_insight.py','release_favicons.py','release_bar.py','release_quick.py','release_engine.py','release_pins.py','release_audio.py','release_find.py','release_history.py','release_clear.py','release_origin.py','release_cookies.py','release_touch.py','release_documents.py')) for s in sys.argv):
+        if any(s.endswith(('settings.py','release_addons.py','restore_bench.py','release_tabsearch.py','release_network.py','release_markdown.py','release_night.py','release_insight.py','release_favicons.py','release_bar.py','release_quick.py','release_engine.py','release_pins.py','release_audio.py','release_find.py','release_history.py','release_clear.py','release_origin.py','release_cookies.py','release_touch.py','release_documents.py','release_resources.py')) for s in sys.argv):
             env['AT_SPI_BUS_ADDRESS']='unix:path='+str(root/'a11y')
             bus=subprocess.Popen(['dbus-daemon','--config-file=/usr/share/defaults/at-spi2/accessibility.conf','--address='+env['AT_SPI_BUS_ADDRESS'],'--nofork','--print-address=1'],stdout=subprocess.PIPE,env=env)
             if not bus.stdout or not bus.stdout.readline():raise SystemExit('No isolated accessibility bus')
