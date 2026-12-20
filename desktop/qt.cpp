@@ -72,6 +72,7 @@ static bool leave(bool notify = true);
 }
 #include "documents.hpp"
 #include "daily.hpp"
+#include "resources.hpp"
 #include "extensions.hpp"
 #include "findbar.hpp"
 #include "history.hpp"
@@ -927,6 +928,7 @@ extern "C" int ui(bool priv, bool smoke) {
     if (auto v = view())
       v->page()->setAudioMuted(!v->page()->isAudioMuted());
   });
+  item(tabMenu, "Tab resources", "Shift+Esc", [] { resources::open(win); });
   auto downloadAction = item(menu, "Downloads", "Ctrl+J", [] {
     daily::downloads->show();
     daily::downloads->raise();

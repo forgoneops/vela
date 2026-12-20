@@ -51,6 +51,12 @@ target/release/vela --private
 
 Run `target/release/vela --help` for startup options. For a first look, use a separate test account. Without `--private`, Vela uses its local library and Qt WebEngine profile. Back up your data before importing anything. Importing a profile does not sync devices.
 
+## See which tabs use resources
+
+Press **Shift+Esc** to inspect Qt renderer processes. On Linux, RSS is resident memory in MiB and CPU is measured between samples about a second apart. One full core is 100%. Shared PIDs repeat the same numbers: do not add them up. These are not whole-browser or exclusive per-tab costs. A dash means unavailable or still sampling. Unloaded tabs stay asleep until you choose **Switch to tab**.
+
+**Freeze tab** pauses an eligible hidden page without discarding it. Switching back resumes it. The control is disabled for visible, loading or recently audible pages, when Qt recommends keeping a page active or while a tracked download is running. Freezing pauses page work, including timers; it does not guarantee memory savings.
+
 ## Read a PDF offline
 
 Press **Ctrl+O** to open a local PDF. For links, download the file first, then select **Preview PDF** in Downloads. You can also drop one local PDF on **Open or drop a PDF here** in Downloads. Preview reads the local file, not a verified copy of the server response. Vela checks for changes since it recorded completion. The reader opens in a separate window, not a browsing tab. It does not activate PDF links or send files to a conversion service.
