@@ -8,12 +8,12 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 
 ### Desktop
 
-- **Tab resources.** Shift+Esc shows renderer RSS and sampled CPU on Linux, labels shared processes and lets you freeze an eligible background page or switch to a tab.
-- **Offline PDF reader.** Open a local document with Ctrl+O, preview a completed PDF download or drop one file in Downloads. Search text, change pages, zoom and save a copy. Requires Qt PDF. Files over 64 MiB and PDFs requiring a password are not supported.
-- **Tab groups.** In tab search, group one result or all matching browser tabs without opening them. Ungroup explicitly, find ungrouped tabs with `is:ungrouped`, or undo the last group change before closing search.
-- **Tab search.** Filter by pinned, unloaded, grouped, muted or recently audible tabs. Pin or unpin a result without loading it, or mute a background web tab without switching to it.
-- **Keyboard menu.** Press Alt+M or F10 to open the browser menu. In the compact menu, Right opens a category and Left or Escape returns to the same entry. Escape at the top closes the menu.
-- **Phone width preview.** Press Ctrl+Alt+M in a web tab to center the page at up to 390 logical pixels without reloading it. Press again to restore the full width. This does not emulate a phone.
+- **Tab resources.** Shift+Esc shows renderer RSS and sampled CPU on Linux, labels shared processes and lets you freeze an eligible background page or switch to a tab. [#24](https://github.com/forgoneops/vela/pull/24)
+- **Offline PDF reader.** Open a local document with Ctrl+O, preview a completed PDF download or drop one file in Downloads. Search text, change pages, zoom and save a copy. Requires Qt PDF. Files over 64 MiB and PDFs requiring a password are not supported. [#23](https://github.com/forgoneops/vela/pull/23)
+- **Tab groups.** In tab search, group one result or all matching browser tabs without opening them. Ungroup explicitly, find ungrouped tabs with `is:ungrouped`, or undo the last group change before closing search. [#22](https://github.com/forgoneops/vela/pull/22)
+- **Tab search.** Filter by pinned, unloaded, grouped, muted or recently audible tabs. Pin or unpin a result without loading it, or mute a background web tab without switching to it. [#21](https://github.com/forgoneops/vela/pull/21)
+- **Keyboard menu.** Press Alt+M or F10 to open the browser menu. In the compact menu, Right opens a category and Left or Escape returns to the same entry. Escape at the top closes the menu. [#20](https://github.com/forgoneops/vela/pull/20)
+- **Phone width preview.** Press Ctrl+Alt+M in a web tab to center the page at up to 390 logical pixels without reloading it. Press again to restore the full width. This does not emulate a phone. [#19](https://github.com/forgoneops/vela/pull/19)
 - **Menu and themes.** Browse actions by task, navigate categories in one panel on narrow screens and switch between [four themes](README.md#themes). Regular windows remember the selection. Private changes are temporary. [#11](https://github.com/forgoneops/vela/pull/11)
 - **Fast scrolling.** [Scroll Guard](README.md#fast-scrolling) can reduce blank tiles in regular tabs by limiting large vertical jumps. It is off by default and reduces the distance covered per gesture. [#8](https://github.com/forgoneops/vela/pull/8)
 - **New tab.** The Miami skyline now has a full-color lighthouse, sunset and reflections on the water. [#3](https://github.com/forgoneops/vela/pull/3)
@@ -39,6 +39,8 @@ Changes on `main` since the source beta. Rebuild to use them. Open pull requests
 - **Touch layout.** Enable [bottom navigation](README.md#omarchy-a-touch-layout) and a full-width address field on narrow screens. Back now becomes available after navigation. This is not an Android release. [#5](https://github.com/forgoneops/vela/pull/5)
 
 ### Project and testing
+
+- The [browser roadmap](ROADMAP.md#merged-since-the-source-beta) now lists shortcuts for changes on `main`. The [engine roadmap](engine/ROADMAP.md#experimental-desktop-tab) links to the gesture tests and distinguishes desktop results from hardware checks.
 
 - Added a [project guide](AGENTS.md), browser priorities and engine acceptance gates. The [long-page test](docs/TESTING.md#long-page-scrolling) reports gaps between visible updates separately from screenshot timing and the final stationary period on both rendering paths. [#14](https://github.com/forgoneops/vela/pull/14)
 - Added separate [browser](ROADMAP.md) and [engine](engine/ROADMAP.md) roadmaps and English contributor documentation. ([#2](https://github.com/forgoneops/vela/pull/2))

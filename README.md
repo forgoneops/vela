@@ -71,7 +71,11 @@ Use Page Up and Page Down to turn pages, Ctrl+F and Enter to find text and advan
 | --- | --- |
 | Ctrl+L | Select the address |
 | Ctrl+Shift+E | Choose a search engine |
-| Ctrl+Shift+A | Search open tabs |
+| Ctrl+Shift+A | Search, filter and group tabs |
+| F10 or Alt+M | Open the browser menu |
+| Ctrl+Alt+M | Toggle phone width in a web tab |
+| Ctrl+O | [Open a local PDF](#read-a-pdf-offline) |
+| Shift+Esc | [Inspect tab resources](#see-which-tabs-use-resources) |
 | Ctrl+Shift+Y | Pin or unpin a tab |
 | Ctrl+D | Add or remove a bookmark |
 | Ctrl+Shift+O | Open the library |
