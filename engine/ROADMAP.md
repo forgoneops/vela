@@ -28,9 +28,9 @@ Vela Engine is a maintained fork based on Servo. Its first job is to make a loca
 
 The [live tab](README.md#live-tab) supports clicks, back, forward, reload and close. A renderer failure shows an error and offers a manual restart without falling back to Qt.
 
-The [Wayland test](../desktop/tests/release_engine.py) checks that dragging across a link scrolls without opening it, a tap navigates once, and a Unicode form submission reaches the local server in the same renderer process. The [widget test](../desktop/tests/engine_gesture.cpp) also checks a release with no intermediate move. [#15](https://github.com/forgoneops/vela/pull/15)
+The [Wayland test](../desktop/tests/release_engine.py) checks that dragging from a link does not open it and that a tap navigates once. It separately checks drag scrolling and Unicode form submission in the same renderer process. The [widget test](../desktop/tests/engine_gesture.cpp) also checks a release with no intermediate move. [#15](https://github.com/forgoneops/vela/pull/15)
 
-- **History:** Back and Forward restore scroll positions for separate entries in the same document, even when URLs match. This does not restore nested scroll areas or survive a restart. [#16](https://github.com/forgoneops/vela/pull/16)
+- **History:** Back and Forward restore scroll positions for separate entries in the same document, even when URLs match. Pages can opt out with `history.scrollRestoration = "manual"`. This does not restore nested scroll areas or survive a restart. [#16](https://github.com/forgoneops/vela/pull/16)
 - **Reload and resize:** Tests cover resizing during a slow reload. The helper waits for the new layout before sending the first frame at the new size. [#17](https://github.com/forgoneops/vela/pull/17), [#18](https://github.com/forgoneops/vela/pull/18)
 
 Next, check physical touch and focus on target hardware. Keep PNG as the baseline for E2. Report visible stalls separately from helper timings and compare equal input and equal distance in separate runs.
